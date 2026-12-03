@@ -14,12 +14,6 @@ zsh -c "$(curl -fsSL 'https://raw.githubusercontent.com/janosh/dotfiles/main/set
 
 It clones into `~/dev/dotfiles` (or updates an existing clone) and runs from there.
 
-Human-only leftovers (Bluetooth pairing, iCloud, printers):
-
-```sh
-zsh -c "$(curl -fsSL 'https://raw.githubusercontent.com/janosh/dotfiles/main/setup/system-settings.sh')"
-```
-
 **New Mac Setup Note:** When setting up new Macs with iCloud "Desktop & Documents" sync enabled, check [notes/to-self.md](notes/to-self.md) for steps to handle duplicate `Documents` folders.
 
 ## Organization
@@ -28,7 +22,7 @@ zsh -c "$(curl -fsSL 'https://raw.githubusercontent.com/janosh/dotfiles/main/set
 .
 ├── agents/AGENTS.md           # global agent rules (source for ~/dev/AGENTS.md symlink)
 ├── agents/skills/             # agent skills symlinked into Codex/Claude
-├── dotfiles/                  # .zshrc (macOS), .bashrc + shared aliases, git, cspell dict, text replacements
+├── dotfiles/                  # .zshrc (macOS), .bashrc + shared aliases, git, Rio terminal, cspell dict, text replacements
 ├── notes/                     # personal runbooks (Mac setup, agents, etc.)
 ├── setup/                     # macOS bootstrap scripts
 ├── scripts/                   # one-off utilities

@@ -47,5 +47,3 @@ Identify retained replacements for superseded changes; leave uncertain cases for
 3. After handling its worktrees, delete an eligible branch with `git branch -d -- <branch>`. Independently verify retention: Git may check the branch's upstream. If squash/rebase history or retention on another branch makes `-d` refuse, use `git branch -D -- <branch>` only with recorded preservation proof. Retain branches needed for open PRs.
 4. Before pruning missing registrations, check recorded HEAD/index for recoverable work and rule out unavailable volumes. Run `git worktree prune --dry-run --verbose`, then the matching prune only if every proposed entry is verified safe; retain uncertain entries.
 5. Re-list branches/worktrees and verify retained destinations and contents. Report actual removals, where work survives, and what remains; finish with ranked recovery choices or unresolved evidence.
-
-Git command reference: [worktrees](https://git-scm.com/docs/git-worktree), [branches](https://git-scm.com/docs/git-branch), and [patch comparison](https://git-scm.com/docs/git-cherry).

@@ -14,4 +14,4 @@ description: "Diagnose and fix failed GitHub Actions PR checks, simplify and ver
 7. Invoke `/code-simplifier` on changed paths and recheck anything it edits, then `/commit mine`; stop when no code change is needed, required verification fails, or the patch remains uncertain.
 8. After push, report the PR URL, the failure, and the fix, then end this turn. Do not poll CI or new bot comments in the foreground; move on to the next queued message. You may start a background watcher that notifies you if CI is still red after the push; that watcher must not block this turn. Do not invoke `/address-pr-comments` unless comments that already exist are part of the same causal fix.
 
-Use Python only when it is part of the repository's own toolchain, not as a bundled GitHub-log adapter. Never amend, force-push, disturb unrelated dirty files, or claim a flaky or infrastructure failure is fixed by an unrelated code change.
+Use Python only when it is part of the repository's own toolchain, not as a bundled GitHub-log adapter. Never claim a flaky or infrastructure failure is fixed by an unrelated code change.

@@ -19,7 +19,7 @@ description: Hunt for concrete correctness bugs in changed code. Use for adversa
 4. Verify and fix issues directly:
    - Confirm each issue yourself with concrete evidence before changing code
    - Ask the user only when blocked by missing access, ambiguous product intent, or external context you cannot derive, never to validate issues you can verify yourself
-   - Apply the smallest correct fix
+   - Apply the smallest correct fix for every confirmed in-scope issue, including small or rare edge cases
    - Keep behavior-focused, low-risk changes
 5. Add or strengthen regression tests for each fix where feasible:
    - Cover the failing input or edge case that exposed the issue
@@ -30,9 +30,4 @@ description: Hunt for concrete correctness bugs in changed code. Use for adversa
    - Breaking input
    - Expected vs actual behavior
    - Fix summary and test coverage added
-
-## Rules
-
-- Focus on demonstrable issues, not abstract concerns
-- Directly fix every confirmed issue within scope, including small or rare edge-case bugs
-- If no bugs found, state what was tested and residual risk
+   - If no bugs found, what was tested and residual risk

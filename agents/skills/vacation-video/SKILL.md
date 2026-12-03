@@ -1,11 +1,11 @@
 ---
 name: vacation-video
-description: Creates or refines Janosh's vacation films in Final Cut Pro using chronological footage, Mylio photos, handwritten titles, stabilization, adaptive color, and music beneath original sound. Use for vacation or travel video requests in FCP.
+description: Creates or refines Janosh's vacation films in Final Cut Pro from trip footage and Mylio photos. Use for vacation or travel video requests in FCP.
 ---
 
 # Vacation videos
 
-Deliver a finished, editable FCP project and verified movie from a trip name/date. New user instructions override these defaults. Read [fcp-workflow.md](fcp-workflow.md) for native editing, audio, export, and cleanup details.
+Deliver a finished, editable FCP project and verified movie from a trip name/date. Read [fcp-workflow.md](fcp-workflow.md) for native editing, audio, export, and cleanup details.
 
 ## Preferences
 
@@ -17,7 +17,7 @@ Deliver a finished, editable FCP project and verified movie from a trip name/dat
 - **Titles:** Copy the user's earlier native style: **Dakota Regular**, white, **nine seconds**, **105-point location** with **48-point date beneath**. Preserve reference placement/animation; check apparent size, contrast, and face clearance at output resolution. The Sequoia film is the style reference.
 - **Color:** Increase contrast/saturation per shot: more for flat/muted footage, less for vivid footage. Account for existing grades; preserve skin tones, highlights, shadows, and natural color without amplifying noise.
 - **Motion:** Stabilize jerky time lapses and handheld clips substantially where needed. Watch motion, crop, and warping; don't apply stabilization blindly or judge it from a still.
-- **Organization:** Reuse a relevant WIP after checking its actual content/duration; otherwise duplicate the user's empty library template. Final project/movie name: **`<Destination> <Year>`**. Keep one canonical version without “Extended” or “Recovery” clutter; remove obsolete versions only when cleanup is authorized.
+- **Organization:** Reuse a relevant WIP after checking its actual content/duration; otherwise duplicate the user's empty library template. Final project/movie name: **`<Destination> <Year>`**. Keep one canonical version without “Extended” or “Recovery” clutter.
 
 ## Workflow
 
@@ -31,10 +31,8 @@ Deliver a finished, editable FCP project and verified movie from a trip name/dat
 
 ## Autonomy and coordination
 
-Infer routine choices; ask only about unresolved trip identity, required account/billing actions, or material artistic uncertainty. Continue independent work while waiting. One agent owns the shared desktop/FCP UI. If parallel agents are authorized, assign separate offline trip directories and explicit file ownership; require handoff before import. This skill does not itself authorize spawning agents.
+Infer routine choices; ask only about unresolved trip identity, required account/billing actions, or material artistic uncertainty. One agent owns the shared desktop/FCP UI. If parallel agents are authorized, assign separate offline trip directories and explicit file ownership; require handoff before import. This skill does not itself authorize spawning agents.
 
 ## References and invocation
 
 If present, inspect `~/Movies/Iceland 2024 - Ambient Journey.fcpbundle` (project `Iceland 2024`, 4K/29.97, 16:44), `~/Movies/Dolomites 2025 - Ambient Journey.fcpbundle` (project `Dolomites 2025`, 1080p/30, 15:47), and the canonical `2022-11-10 Sequoia National Park` library. Do not depend on these trips or the original chat existing.
-
-Example: “Use vacation-video to make my Norway 2025 vacation film.” An explicit duration, such as “make a seven-minute version,” overrides the inferred length default.

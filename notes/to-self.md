@@ -11,7 +11,7 @@ source ~/dev/dotfiles/setup/3-config.sh && DOTFILES_DIR=~/dev/dotfiles configure
 Why each link exists:
 
 - Codex reads `~/.codex/AGENTS.md` globally. Claude Code inherits `AGENTS.md` up the directory tree, so `~/dev/AGENTS.md` covers every repo below it.
-- Global skills live in `~/.agents/skills/` (Codex) and `~/.claude/skills/` (Claude Code, which does not read `~/.agents`). Both use the `SKILL.md` format, so the same skill dirs are linked into each.## Recovering lost work in VS Code
+- Global skills live in `~/.agents/skills/` (Codex) and `~/.claude/skills/` (Claude Code, which does not read `~/.agents`). Both use the `SKILL.md` format, so the same skill dirs are linked into each.
 
 ## Recovering lost work in VS Code
 

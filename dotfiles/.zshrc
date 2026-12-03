@@ -4,11 +4,6 @@ typeset -U PATH path
 # === Options ===
 setopt autocd prompt_subst
 
-# Start Apple Terminal in ~/dev without overriding an explicitly inherited directory.
-if [[ $TERM_PROGRAM == Apple_Terminal && $PWD == $HOME && -d $HOME/dev ]]; then
-  cd "$HOME/dev"
-fi
-
 # === Prompt (robbyrussell-style) ===
 autoload -U colors && colors
 _git_prompt() {
@@ -79,6 +74,8 @@ if (( $+functions[history-substring-search-up] )); then
   [[ -n $terminfo[kcuu1] ]] && bindkey "$terminfo[kcuu1]" history-substring-search-up
   [[ -n $terminfo[kcud1] ]] && bindkey "$terminfo[kcud1]" history-substring-search-down
 fi
+# After `bindkey -e`, which resets the keymap: Ctrl+R fuzzy history, Ctrl+T insert file paths
+(( $+commands[fzf] )) && source <(fzf --zsh)
 
 # === Shared aliases ===
 _dotfiles_dir=${${(%):-%x}:A:h} # :A follows ~/.zshrc symlink

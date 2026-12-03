@@ -18,9 +18,6 @@ from typing import TYPE_CHECKING, Any, Literal
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-__author__ = "Janosh Riebesell"
-__date__ = "2022-07-04"
-
 # quality: (VMAF search start, search range, search stride, direction, max). VideoToolbox
 # -q:v grows with quality, x265 -crf shrinks with it. Starts are typical picks for VMAF 95.
 ENCODERS = {
@@ -208,16 +205,14 @@ def dolby_vision_rpu_count(ffmpeg: str, file_path: str, stream_position: int) ->
 
 def display_matrix(stream: dict[str, Any]) -> str | None:
     """Return a colon-separated QuickTime display matrix, if present."""
-    for side_data in stream.get("side_data_list", []):
-        if side_data.get("side_data_type") != "Display Matrix":
-            continue
-        values: list[str] = []
-        for line in side_data.get("displaymatrix", "").splitlines():
-            if ":" in line:
-                values.extend(line.split(":", maxsplit=1)[1].split())
-        if len(values) == DISPLAY_MATRIX_VALUES:
-            return ":".join(values)
-    return None
+    matrix = side_data(stream, "Display Matrix") or {}
+    values = [
+        value
+        for line in matrix.get("displaymatrix", "").splitlines()
+        if ":" in line
+        for value in line.split(":", maxsplit=1)[1].split()
+    ]
+    return ":".join(values) if len(values) == DISPLAY_MATRIX_VALUES else None
 
 
 def encode_video(
@@ -826,12 +821,7 @@ def main(
     """Compress videos while preserving container, stream, and filesystem metadata.
 
     Each video gets the smallest-file quality reaching target_vmaf, unless a fixed
-    quality is given (faster, no per-video search).
-
-    Re-encodes saving less than MIN_SIZE_REDUCTION are rejected. With outdir, the
-    original is copied there instead so the output directory stays complete; with a
-    suffix, the original already sits next to where the output would go, so nothing is
-    written.
+    quality is given (faster, no per-video search). Keep/reject rules: compress-videos.md.
     """
     max_quality = ENCODERS[encoder][4]
     if quality is not None and not 0 <= quality <= max_quality:

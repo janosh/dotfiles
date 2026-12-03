@@ -6,26 +6,20 @@
 	user = janosh
 
 # === Credentials ===
-[credential]
-	helper = osxkeychain
-# Empty helper clears the inherited osxkeychain entry, so gh supplies its token for
-# HTTPS GitHub ops.
+# osxkeychain comes from Homebrew's system gitconfig. Empty helper clears it for GitHub, so gh
+# supplies its token for HTTPS GitHub ops.
 [credential "https://github.com"]
 	helper =
 	helper = !/opt/homebrew/bin/gh auth git-credential
 [credential "https://gist.github.com"]
 	helper =
 	helper = !/opt/homebrew/bin/gh auth git-credential
-# Linux alternative:
-# [credential]
-# 	helper = store
 
 # === Core ===
 [core]
 	editor = code --wait
-	# No default for attributesfile; set explicitly.
+	# Git's default paths; set explicitly so they still work if XDG_CONFIG_HOME changes.
 	attributesfile = ~/.config/git/attributes
-	# Same path git defaults to; set explicitly so ignore still works if XDG_CONFIG_HOME changes.
 	excludesfile = ~/.config/git/ignore
 
 [init]
@@ -41,8 +35,6 @@
 [push]
 	# https://stackoverflow.com/a/3745250
 	followTags = true
-	# Default push.default=simple: pushing a branch without upstream fails. Publish deliberately
-	# with `git push -u origin HEAD`.
 
 [pull]
 	# Rebase local commits onto upstream instead of creating merge commits.

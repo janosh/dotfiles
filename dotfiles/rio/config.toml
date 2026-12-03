@@ -1,0 +1,13 @@
+# https://rioterm.com/docs/config
+working-dir = "/Users/janosh/dev" # Rio doesn't expand ~
+confirm-before-quit = false
+option-as-alt = "both"
+
+# Rio has no defaults for these. ⌥ word jumps/deletes work via .zshrc.
+[bindings]
+keys = [
+  { key = "left", with = "super", esc = "\u0001" },  # line start
+  { key = "right", with = "super", esc = "\u0005" }, # line end
+  { key = "back", with = "super", esc = "\u0015" },  # delete to line start
+  { key = "z", with = "alt", esc = "\u001f" },       # undo
+]

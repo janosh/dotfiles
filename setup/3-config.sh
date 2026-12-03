@@ -58,11 +58,27 @@ link_dotfiles() {
   ln -sf "${DOTFILES_DIR}/dotfiles/git/global-ignore" ~/.config/git/ignore
   ln -sf "${DOTFILES_DIR}/dotfiles/git/global-attributes" ~/.config/git/attributes
   ln -sf "${DOTFILES_DIR}/dotfiles/git/config" ~/.gitconfig
+
+  mkdir -p ~/.config/rio
+  ln -sf "${DOTFILES_DIR}/dotfiles/rio/config.toml" ~/.config/rio/config.toml
 }
 
-set_file_association() {
-  defaults write com.apple.LaunchServices/com.apple.launchservices.secure LSHandlers -array-add \
-    "{LSHandlerContentType=${1};LSHandlerRoleAll=${2};}"
+# Set default apps in a LaunchServices plist ($1) from content-type/bundle-id pairs. Replaces
+# each type's handler instead of appending, so reruns don't pile up duplicates.
+set_file_associations() {
+  uv run --no-project python -c '
+import plistlib, sys
+path, *pairs = sys.argv[1:]
+handlers = dict(zip(pairs[::2], pairs[1::2]))
+with open(path, "rb") as file:
+    prefs = plistlib.load(file)
+prefs["LSHandlers"] = [
+    entry for entry in prefs.get("LSHandlers", [])
+    if entry.get("LSHandlerContentType") not in handlers
+] + [{"LSHandlerContentType": key, "LSHandlerRoleAll": val} for key, val in handlers.items()]
+with open(path, "wb") as file:
+    plistlib.dump(prefs, file)
+' "$@"
 }
 
 # Write the same key to built-in and Bluetooth trackpad domains.
@@ -134,8 +150,7 @@ PY
 }
 
 configure_macos() {
-  local corner pnpm_config
-  echo "This function configures macOS defaults."
+  local corner pnpm_config ls_plist
 
   # Ask for 'sudo' authentication.
   if sudo --non-interactive true 2> /dev/null; then
@@ -148,14 +163,6 @@ configure_macos() {
   fi
 
   # More options at https://github.com/mathiasbynens/dotfiles/blob/main/.macos.
-
-  # === Terminal ===
-  echo '- Terminal: use the dark Pro profile (opaque) for startup and new windows.'
-  defaults write com.apple.Terminal 'Default Window Settings' -string 'Pro'
-  defaults write com.apple.Terminal 'Startup Window Settings' -string 'Pro'
-  # Pro ships 85% opaque. Set via Terminal, since it rewrites its plist on quit. An RGB
-  # color set from AppleScript carries no alpha, so the background becomes fully opaque.
-  osascript -e 'tell application "Terminal" to set background color of settings set "Pro" to {0, 0, 0}'
 
   # === General UI ===
   echo '- Switch appearance automatically with time of day.'
@@ -307,10 +314,15 @@ configure_macos() {
   defaults write com.apple.LaunchServices LSQuarantine -bool false
 
   # File associations (requires restart). https://apple.stackexchange.com/a/123834
-  # VS Code's CFBundleIdentifier.
-  set_file_association net.daringfireball.markdown com.microsoft.VSCode
-  set_file_association public.plain-text com.microsoft.VSCode
-  set_file_association public.html com.brave.Browser
+  local ls_domain=com.apple.LaunchServices/com.apple.launchservices.secure
+  ls_plist=$(mktemp)
+  defaults export "${ls_domain}" "${ls_plist}" &&
+    set_file_associations "${ls_plist}" \
+      net.daringfireball.markdown com.microsoft.VSCode \
+      public.plain-text com.microsoft.VSCode \
+      public.html com.brave.Browser &&
+    defaults import "${ls_domain}" "${ls_plist}"
+  rm -f "${ls_plist}"
 
   echo '- Disable power chime on connecting to power.'
   defaults write com.apple.PowerChime ChimeOnNoHardware -bool true

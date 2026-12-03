@@ -20,8 +20,6 @@ uv run --no-project ~/dev/dotfiles/scripts/compress_videos.py input/*.MP4 # writ
 uv run --no-project ~/dev/dotfiles/scripts/compress_videos.py input/*.MP4 --outdir ~/Movies/compressed # keeps basenames
 ```
 
-Existing outputs are kept unless `--overwrite` is passed.
-
 Re-encodes that save less than 10% are rejected. With `--outdir` the original is copied there instead, so the output directory stays complete. With a suffix nothing is written, since the original already sits next to it.
 
 ## Quality and speed
@@ -38,7 +36,4 @@ Measured on 6 DJI Mini 4 Pro 4K clips (90 s, 1127 MB) on an M4 Pro, full-clip 4K
 | `--encoder x265` | 19.0% | 95.6 | 1069 s |
 
 Per-video targeting removes the overshoot of a fixed quality on easy clips (VMAF 99.9 at q62) while lifting the hardest clip. Picked qualities ranged from 41 to 55 (10-bit), so no single fixed value fits all footage. At equal VMAF, 10-bit VideoToolbox is about 6% smaller than 8-bit at the same speed, and x265 (CPU, preset medium) 25–40% smaller but about 5x slower per encode. A light `hqdn3d` denoise made files larger at equal VMAF, so there is no denoise option.
-
-`--quality N` skips the search and is about 10x faster: VideoToolbox `-q:v` (10-bit needs about 10 less than 8-bit for the same VMAF), or x265 `-crf`. `-j 2` encodes two files at once. `--quality-priority` trades speed for a small quality gain (x265: preset slow). x265 refuses HDR sources, whose metadata it would drop.
-
 Why not HandBrake + ExifTool: HandBrake discards unknown/timed tracks (incl. DJI metadata) that ExifTool cannot restore, and `all:all` can write incompatible tags into the rebuilt container.

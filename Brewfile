@@ -3,6 +3,7 @@ brew "bat"
 brew "dust"
 brew "fd"
 brew "ffmpeg"
+brew "fzf" # Ctrl+R fuzzy history search, Ctrl+T file picker in zsh
 brew "gpac" # provides MP4Box for preserving non-video tracks and metadata
 brew "gh"
 brew "git"
@@ -37,6 +38,7 @@ cask "maccy"
 cask "mylio"
 cask "nordvpn"
 cask "rectangle"
+cask "rio" # terminal, config in dotfiles/rio
 cask "slack"
 cask "telegram"
 cask "visual-studio-code"

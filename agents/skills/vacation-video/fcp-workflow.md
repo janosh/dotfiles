@@ -11,12 +11,12 @@ Reference-project settings; confirm current UI/native XML before reuse because e
 
 ## UI and export
 
-- Follow current computer-use docs; refresh AX/DOM after actions. Rename through the browser project's **display name** field, then Return; image → Return can open the timeline, where typing fires editing shortcuts.
-- Before sharing, explicitly select the browser project (possibly different from the open timeline); verify export-dialog name/runtime. Observed: **Cmd-E** Export File, **Cmd-9** Background Tasks; Computer, H.264, explicit project resolution, AAC, Rec.709. Verify current shortcuts/settings.
+- Rename through the browser project's **display name** field, then Return; image → Return can open the timeline, where typing fires editing shortcuts.
+- Before sharing, explicitly select the browser project (possibly different from the open timeline); verify export-dialog name/runtime. Observed: **Cmd-E** Export File, **Cmd-9** Background Tasks; Computer, H.264, explicit project resolution, AAC, Rec.709.
 - Select the destination library before File → Import → XML. If paste stalls, use Go to Folder's settable path field. Check Replace's library; correct wrong destinations with Undo Import XML. Avoid Keep Both duplicates.
 - Resolve warnings before rendering. “Preparing media for share” can precede a delayed stabilization warning; wait for analysis. For stale warnings on unchanged, previously analyzed effects, compare stabilization with the prior good render before trusting Continue.
 - Soundtrack-only changes: export FCP's full mix as Audio Only/WAV, then mux with the verified movie using video stream copy. Preserve metadata/chapters; verify identical video-stream hashes and unchanged timing before replacement.
-- Freezes: preserve exports/native XML; confirm no active render/analysis. Try normal recovery, then Activity Monitor force-quit/relaunch if needed. Recheck project inventory, media, and timeline integrity; never repair internal databases directly.
+- Freezes: preserve exports/native XML; confirm no active render/analysis. Try normal recovery, then Activity Monitor force-quit/relaunch if needed. Recheck project inventory, media, and timeline integrity.
 
 ## Timing, XML, and effects
 
@@ -40,7 +40,7 @@ Reference-project settings; confirm current UI/native XML before reuse because e
 - Imported FCP gain clamped near +12.0412 dB. Cap planned gain at **+12 dB** and lower music for quiet recordings; if necessary, process/relink a derivative deliberately.
 - Aim important original sound **~8–10 dB above local music**, adapting to both sources. Reference-only gains: −3 dB base, often −12 dB ducks, deepest ~−29 to −33 dB. Use the quieter overlapping envelope; **~0.5-second pre-duck / 1-second release**, **~0.25-second source fades** without clipping words.
 - Copy native volume automation: working keyframes used `value="-12dB"`, `curve="linear"`. **Omit `interp`: FCP ignored the entire music parameter.** After native re-export, verify keyframe count/times/units/levels and source gains.
-- Measure final loudness/true peak; leave headroom. Decoded audio doesn't prove audible camera sound. Without supported audio perception, report measurements/playback honestly; “audio content omitted” is not listening.
+- Measure final loudness/true peak; leave headroom. Decoded audio doesn't prove audible camera sound. A tool result saying “audio content omitted” is not listening.
 - Simple source-plus-score verification: align decoded render/source/music windows by cross-correlation, then fit `render = source × gain + music × gain + DC`. Compare fitted gains with the plan; inspect residual energy. EQ/denoising/compression/retiming/nonlinear processing need another model; poor fit alone doesn't prove missing audio.
 
 ## Music auditions
@@ -55,6 +55,6 @@ Reference-project settings; confirm current UI/native XML before reuse because e
 ## Final checks
 
 - Compare intended settings with fresh native XML: project name, duration/frame rate, photo/title/effect counts/durations, source ranges, music endpoint, gains/keyframes, all percent-decoded media paths.
-- Require Sharing finished, nonzero output, readable ffprobe metadata/streams/runtime, and full ffmpeg video/audio decode. Inspect every scene center, photo endpoint, title, dissolve midpoint, opening/closing fade; watch stabilized clips/speech. Check black frames, missing-media cards, clipping, original-sound contribution. Don't spin-poll or repeat unchanged passing checks.
+- Require Sharing finished, nonzero output, readable ffprobe metadata/streams/runtime, and full ffmpeg video/audio decode. Besides the shot-by-shot inspection in the skill's Verify step, check black frames, missing-media cards, clipping, original-sound contribution.
 - Investigate differences before claiming equivalence: shifted frames/crops can cause large pixel errors; stills/file size don't establish motion/sound quality.
 - Keep a brief local status file: final paths, duration, dependencies, completed checks, limitations.

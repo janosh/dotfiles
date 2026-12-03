@@ -1,4 +1,3 @@
-#!/bin/bash
 # Cluster/HPC shell. Not linked by macOS setup; copy with aliases.sh.
 
 # === Options ===

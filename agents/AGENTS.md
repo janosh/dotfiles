@@ -1,7 +1,5 @@
 # Global Agent Instructions
 
-These rules apply to all projects.
-
 ## Correctness (don't bullshit)
 
 - **Equivalence is measured, not read.** To claim two implementations match, run both on identical inputs (representative *and* edge cases) and paste `max |a-b|` and max relative error. Never pronounce on equivalence from reading the code.
@@ -11,7 +9,7 @@ These rules apply to all projects.
 
 ## Multi-agent branch sharing
 
-Multiple agents may work on the same branch concurrently. Editing a file that already has uncommitted changes from another agent is fine, don't be timid, except at git time: when staging and committing. Include only the changes relevant to your task and use explicit `git add <your-files>` instead of `git add -A` so you don't commit, revert, or stash another agent's out-of-scope work. Only exception being if other agent's work looks related or too menial to warrant its own commit, then just include in your commit.
+Multiple agents may work on the same branch concurrently. Editing files with another agent's uncommitted changes is fine, don't be timid; care is only needed when staging: `git add <your-files>`, never `git add -A`, so you don't commit, revert or stash another agent's out-of-scope work. Include their changes only when related to yours or too menial for a commit of their own.
 
 Work in the main checkout on the current branch. Ask before branching only when starting a new project, and if the current branch's PR has merged, update local main and branch off it. Create a worktree only when the user asks or when your work would clash with another agent's in a way signaling can't resolve (rare): worktrees cost build targets, disk and cleanup. One such clash: a cross-cutting refactor that holds dozens of files uncommitted for hours while other agents commit to the same branch. Do it in a worktree and merge at the end.
 
@@ -22,17 +20,17 @@ Archive side sessions and subagent threads you started, unprompted, once they ar
 ## Python Projects (*.py, pyproject.toml)
 
 - Don't add shebangs (no `#!/usr/bin/env python`)
-- Run scripts with `uv run script.py`, not bare `python script.py` or `python -m pytest`, in your own commands and in anything others run (CI steps, docstring usage lines, docs). In CI, set `UV_NO_PROJECT: '1'` once in the job's `env:`. Locally, run everything in the global venv, currently `~/.venv/py314`: inside a uv project that means `uv run --no-project`, since plain `uv run` creates a project `.venv/`. Scripts declaring PEP 723 inline `dependencies` get uv's isolated env. Don't create venv's, per-project unless needed for temp debugging.
+- Run scripts with `uv run script.py`, not bare `python script.py` or `python -m pytest`, in your own commands and in anything others run (CI steps, docstring usage lines, docs). In CI, set `UV_NO_PROJECT: '1'` once in the job's `env:`. Locally, run everything in the global venv, currently `~/.venv/py314`: inside a uv project that means `uv run --no-project`, since plain `uv run` creates a project `.venv/`. Scripts declaring PEP 723 inline `dependencies` get uv's isolated env. Don't create per-project venvs except for temporary debugging.
 - All tests go in `./tests` with concise single-line docstrings
 - Use `pytest.mark.parametrize()` to cover multiple parameter values
 - Prefer `os.path.isfile/isdir` over `os.path.exists`
 - Use f-strings for paths, not `os.path.join()`
 - Prefer `os.path` over `pathlib.Path` (except with `tmp_path` fixture)
 - Use `ty` for type checking, never `mypy`, `pyright`, or others
-- **NEVER use `__all__`!** We discourage star imports—they break static analysis of types and imports
+- Don't use `__all__`: we discourage star imports, since they break static analysis of types and imports
 - Use `time.perf_counter()` instead of `time.time()` for wall-time measurements
 - Always prefer `plotly` over `matplotlib` for plotting. When exporting to HTML, always use `include_plotlyjs="cdn"` for much smaller file sizes (3 KB vs 3 MB).
-- Never use `fig.add_trace(go.Scatter(...))` — use `fig.add_scatter(...)`, `fig.add_bar(...)`, `fig.add_histogram(...)`, etc. directly. Shorter, avoids the redundant `go.` import for trace types, and lets plotly validate args at call time.
+- Never use `fig.add_trace(go.Scatter(...))` — use `fig.add_scatter(...)`, `fig.add_bar(...)`, `fig.add_histogram(...)`, etc. directly.
 - **In `notebooks/`, prefer pymatviz widgets** instead: `BarPlotWidget`, `HeatmapMatrixWidget`, `HistogramWidget`, `ScatterPlotWidget`, `StructureWidget`, `ConvexHullWidget`, `TrajectoryWidget`, `PhaseDiagramWidget`, etc. over `plotly` or `matplotlib` figures. Check existing demos/notebooks for usage and API patterns before writing new visualization code.
 - avoid `typing.cast` unless absolutely necessary
 
@@ -48,13 +46,14 @@ Archive side sessions and subagent threads you started, unprompted, once they ar
 - Avoid `switch` statements, prefer simple `if`/`else` chains
 - Prefer arrow functions for direct-return functions (body is a single `return`), e.g. `const f = (x) => x + 1` over `function f(x) { return x + 1 }`
 - `$derived` is writable! Don't use `$state` + `$effect` when `$derived` with later reassignment works
-- Pass Svelte `$state` variables (not plain values) to `bind:`-able props to avoid `state_referenced_locally` warnings. e.g. avoid `x_axis={{ label: 'foo' }}` if `x_axis` is bindable. instead define `let x_axis = $state(label: 'foo')` and pass `bind:x_axis` to component.
-- Never use `any` type! Use `unknown` and narrow, or define proper types
+- Pass Svelte `$state` variables (not plain values) to `bind:`-able props to avoid `state_referenced_locally` warnings: `let x_axis = $state({ label: 'foo' })` with `bind:x_axis`, not `x_axis={{ label: 'foo' }}`.
+- Never use the `any` type: use `unknown` and narrow, or define proper types
 - Avoid `!` non-null assertions—narrow types instead
 - Destructure props: `const { name, age } = user` over `user.name, user.age` repeatedly
 - Don't split components on line count alone—core ones run past 2000 lines by design. Only offer an extraction when a file has clearly separable responsibilities.
 - Prefer `format_num` from `matterviz` over `.toFixed()` for number formatting (handles SI prefixes, trailing zeros)
 - Use `SvelteSet`/`SvelteMap` only where the collection is UI state that templates or effects must react to; plain `Set`/`Map` for constant lookup tables, function-local scratch and non-reactive bookkeeping (timers, caches)
+- **Vitest ≥ 5.1: run only affected tests** with `vitest run --since-last-run` (`vp test run ...` in vite-plus repos). It reruns test files whose dependencies changed since their last run, plus last failures, unlike `--changed`, which reruns everything git sees as changed. A file's first run is a full one, so seed it with a path filter (`... --since-last-run tests/vitest/<area>`), never the whole suite. The flag is experimental: if it reports "No changed files found" right after an edit, run the affected files explicitly.
 
 ## Git & GitHub CLI
 
@@ -62,46 +61,45 @@ Archive side sessions and subagent threads you started, unprompted, once they ar
 - Don't stage or commit without being asked
 - Never add `Co-authored-by: Codex/Claude/...` or similar to commit messages
 - Never `git push --force/--force-with-lease` unless explicitly asked for that specific branch and situation. Once work is pushed, prefer follow-up commits over amending/rebasing.
-- A request to submit or open a PR authorizes publishing its branch and creating the PR without another confirmation. When asked to "draft" an issue or PR, output the title and body as markdown for review — don't run `gh` until explicitly told to post.
+- When asked to "draft" an issue or PR, output the title and body as markdown for review — don't run `gh` until explicitly told to post.
 - **Concurrent branch updates are routine:** If an authorized push is rejected because the destination branch advanced (non-fast-forward), fetch and rebase onto the updated destination branch, resolve conflicts, run focused checks for affected code, and retry the push without asking. Preserve both local and remote commits; do not force-push or change the destination branch.
 - **Never toggle a PR's auto-merge unasked.** Don't disable it to push follow-up commits and don't re-enable it afterwards: a push to an auto-merging PR is fine, since auto-merge waits for the new head's checks. Change it only when the user asks for that specific PR.
-- **Refresh PR metadata when a push grows its scope.** After pushing work that a PR's title and body don't yet describe (a new feature, component, fix sweep, or breaking change, not a CI fix or review tweak), run `/update-pr-metadata` on that PR unasked so its title, body and labels match what it now ships.
+- **Refresh PR metadata when a push grows its scope.** After pushing work that a PR's title and body don't yet describe (a new feature, component, fix sweep, or breaking change, not a CI fix or review tweak), run `/update-pr-metadata` on that PR unasked so its title, body and labels match what it now ships. This is a standing exception to the "unrequested externally-visible action" rule under General.
 - **Follow-ups go to the existing open PR.** If still open, push follow-up work (fixes, review responses, requested cleanups or new features) to the already open PR. Never open a new or stacked PR unasked. If a separate PR was opened by mistake, merge it into the original PR's branch rather than closing it.
 - **Permission to commit is never permission to open a PR**, and neither is a blocked push. If a push is rejected by branch protection, required status checks, or a ruleset, stop and report that policy block. Do NOT bypass it by moving the commit to a new branch and opening a PR. Leave the commit local and let the user choose how to land it.
-- Create an upstream (publish a new branch) only when asked, e.g. via `submit-pr`; that request needs no separate confirmation. Otherwise never push a branch that has no upstream. Verify the destination with `git push --dry-run`. For an existing fork PR, push to its actual head repository and branch rather than creating an unrelated branch on `origin`.
+- Create an upstream (publish a new branch) only when asked to: a request to submit or open a PR authorizes publishing its branch and creating the PR without another confirmation. Otherwise never push a branch that has no upstream. Verify the destination with `git push --dry-run`. For an existing fork PR, push to its actual head repository and branch rather than creating an unrelated branch on `origin`.
 - Asking a question mid-task and getting an answer authorizes only what was asked. When the plan turns out not to work, ask again. Don't substitute a different action you think is equivalent.
 
-## CRITICAL: Protect Uncommitted Work
+## Important: Protect Uncommitted Work
 
-**NEVER run `git reset`, `git checkout -- <path>`, `git restore`, `git stash`, or `git clean` on modified/untracked files without explicit user approval!** Multiple agents work on the same repo concurrently, so these can silently destroy another agent's in-progress work, including in files you didn't modify. Always ask before discarding anything.
+**Never run `git reset`, `git checkout -- <path>`, `git restore`, `git stash`, or `git clean` on modified/untracked files without explicit user approval.** Multiple agents work on the same repo concurrently, so these can silently destroy another agent's in-progress work, including in files you didn't modify. Always ask before discarding anything.
 
 - If you need a clean working tree for your task, use `git worktree add` instead of stashing
 - Check with `ls -la` and `file <path>` before deleting—directories may be symlinks to working copies
-- When you begin risky edits in a tree that is already dirty, capture its pre-edit diff first; you cannot reconstruct it later. If an unexpected failure cannot be attributed from the diff and control flow, diagnose it in a temporary worktree. Compare the failing check on the clean base and on that base plus only your patch; where you captured a pre-edit diff, compare base plus that pre-existing patch against base plus both patches. Account for untracked inputs and missing build environments before attributing the failure.
+- When you begin risky edits in a tree that is already dirty, capture its pre-edit diff first; you cannot reconstruct it later. If a failure can't be attributed from the diffs, bisect it in a temporary worktree (copy in the untracked inputs the check needs): clean base, base plus the pre-existing patch, base plus both.
 
 ## General
 
 - Never mention private repository or project names in another repository's code, docs, tests, fixtures, commit messages, or PR metadata unless the user explicitly asks; always confirm with the user first when that authorization is absent.
-- **GPU speed tests on the clusters:** record the actual GPU, and keep each before/after or Rust/reference timing pair within one allocation.
 - **Units notation**: never use `ų` or other obscure Unicode glyphs for units. Write `A^3` (cubic angstrom), `e/A^3` (electron density), `eV/A` (force), etc. In Rust doc comments and Python docstrings use `Å³`, `e/Å³`, `eV/Å` with the standard Å character.
-- **No single-letter or concatenated variable names!** Use proper snake_case: `idx` not `i`, `n_images` not `nimages`, `f_max` not `fmax`, `col_idx` not `colidx`
-- **No fallbacks or backward-compatible interfaces** unless explicitly told. Throw an error or fail early—silent catches, default shims, and compatibility wrappers mask bugs. This is about software-engineering fallbacks (swallowed errors, legacy code paths, defaults that hide a broken input or call). It does not forbid scientific fallbacks: when a physical estimate is uncertain (e.g. no confident oxidation-state assignment for a MAGMOM seed), falling back to the next-best physical default is correct, as long as the result records which path was taken (audit field, log line) so it stays visible.
+- No single-letter or concatenated variable names. Use proper snake_case: `idx` not `i`, `n_images` not `nimages`, `f_max` not `fmax`, `col_idx` not `colidx`
+- **No fallbacks or backward-compatible interfaces** unless explicitly told. Fail early: swallowed errors, legacy code paths, defaults that hide a broken input or call, and compatibility wrappers mask bugs. Scientific fallbacks are fine: when a physical estimate is uncertain (e.g. no confident oxidation-state assignment for a MAGMOM seed), fall back to the next-best physical default and record which path was taken (audit field, log line).
 - Remove dead code aggressively. Prefer a clean codebase over deprecation.
 - Ask before adding new dependencies.
 - For my own upstream packages (e.g. `svelte-widgets` and `matterviz`), always track the upstream repository's latest `main` branch. Adapt consuming code to breaking API changes instead of pinning older commits or releases, downgrading, or adding compatibility fallbacks.
 - Never write large files into iCloud Drive or iCloud-synced folders such as `~/Documents` and `~/Desktop`; use an unsynced location such as `~/Movies` for videos or `/tmp` for temporary files.
 - Prefer fast Rust CLIs over stock Unix tools when available: `fd` over `find`, `dust` over `du`, `rg` over `grep`, and `bat` over `cat`.
 - Use single-line section headers: `// === Section Name ===` not verbose multi-line box comments
-- **Never hard-wrap markdown.** There is no max line length: write each paragraph and list item as one long line and let the renderer wrap it. Reflowing prose to a column makes later edits produce noisy diffs. The only exception is inside code fences, where line breaks are content. This applies to prose you write for humans too, e.g. Slack messages, PR descriptions, commit bodies.
+- **Never hard-wrap markdown** (except inside code fences): write each paragraph and list item as one line; column reflow makes noisy diffs. This includes prose for humans, e.g. Slack messages, PR descriptions, commit bodies.
 - **Always link issues, PRs and commit SHAs** in markdown and in message drafts (Slack, email, PR bodies): `[owner/repo#123](https://github.com/owner/repo/pull/123)`, `` [`e7b2128`](https://github.com/owner/repo/commit/e7b2128) ``, never a bare `#123` or SHA. Where the host has no per-commit URL (e.g. Overleaf), link the closest page (the project) and keep the SHA visible.
 - Never add an `Unreleased` section to a changelog unless the user explicitly asks for one.
 - Never create or commit package-manager artifacts: lock files (`uv.lock`, `pnpm-lock.yaml`, `package-lock.json`, `deno.lock`, etc.) or metadata such as `pnpm-workspace.yaml`. Do not run `uv lock` / `uv sync` in repos that omit a lockfile.
-- **Never commit handover docs, temp data files, or proof-of-concept artifacts** (no `HANDOVER.md`, sample `.jsonl`/`.lmdb` files, exploratory notebooks, etc.). These clutter the monorepo — keep them local or in `tmp/`.
+- **Never commit handover docs, temp data files, or proof-of-concept artifacts** (no `HANDOVER.md`, sample `.jsonl`/`.lmdb` files, exploratory notebooks, etc.). Keep them local or in `tmp/`.
 - Use `prek` (Rust port), never `pre-commit` (Python)
 - **Never take an unrequested irreversible or externally-visible action** — opening PRs/issues, pushing branches, deleting remote refs, posting to Slack, commenting on GitHub. When a task stalls, report and ask; don't improvise a workaround that creates something the user has to undo. Exception: delete a remote branch you created yourself by mistake (e.g. a push that re-created a merged PR's deleted branch) without asking, once `git log <merged-head>..origin/<branch>` shows it holds only your own commits; then report it.
-- **Avoid redundant verification.** Do not run tests solely to establish a green baseline. Batch edits and run the narrowest affected checks once after the batch. Reuse a same-session result only when it covered the path and nothing edited that path since. Escalate to broader suites, lint, types, coverage, or mutation checks only when the change's scope or risk warrants them. Workflows whose purpose is repeated failure testing, such as mutation checks, are exempt. Never run a large codebase's full suite by default: only when explicitly requested or when broad, cross-cutting changes cannot be validated otherwise.
-- **Fast Rust iteration builds.** Crates whose release profile uses `lto = "fat"` and `codegen-units = 1` spend most of a rebuild in one serial LTO pass, so more cores or cluster login nodes barely help. While iterating (variants, bisects, mutation checks, A/B timing), override the profile through env vars in a separate target dir, which changes nothing in the repo: `CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_INCREMENTAL=true cargo build --release ... --target-dir <scratch>/target-fast` (~45 s vs ~6-7 min for one such crate). A/B ratios stay valid when both sides use the same profile; final timings, gates and shipped extensions use the real LTO build. Several variant builds can run side by side in separate target dirs since the serial pass leaves cores idle.
-- When fixing a bug or making a behavior tweak, ALWAYS add or update a unit test that would have caught it. Prefer extending an existing related test over creating a new test to avoid extra setup/teardown bloat. Only create a new test when there is no related test to extend.
+- **Avoid redundant verification.** Don't run tests just to establish a green baseline. Batch edits, then run the narrowest affected checks once. Reuse a same-session result only when it covered the path and nothing edited that path since. Escalate to broader suites, lint, types, coverage or mutation checks only when the change's scope or risk warrants it, and to a large codebase's full suite only when asked or when broad, cross-cutting changes can't be validated otherwise. Workflows whose purpose is repeated failure testing, such as mutation checks, are exempt.
+- **Fast Rust iteration builds.** With `lto = "fat"` and `codegen-units = 1`, a rebuild is one serial LTO pass that extra cores barely speed up. While iterating (variants, bisects, mutation checks, A/B timing), override the profile in a separate target dir: `CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_INCREMENTAL=true cargo build --release ... --target-dir <scratch>/target-fast` (~45 s vs ~6-7 min). A/B ratios hold when both sides use it; final timings, gates and shipped builds use the real LTO profile. Variant builds can run side by side in separate target dirs.
+- When fixing a bug or making a behavior tweak, add or update a unit test that would have caught it. Prefer extending an existing related test over creating a new test to avoid extra setup/teardown bloat. Only create a new test when there is no related test to extend.
 
 ## Response shape
 

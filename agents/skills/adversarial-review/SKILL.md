@@ -15,7 +15,7 @@ Include the user request, implementation scope, relevant diffs/commits, changed 
 
 Explain the decision-making trail: what was tried, what was chosen, why, what was intentionally skipped, and any uncertainty or corners that may have been cut.
 
-Ask the reviewer to assess: correctness (edge cases, integration, error handling); test coverage and assertion strength; performance and efficiency; and code optimality — elegance, conciseness, simplicity. If a plan or spec exists, also verify it's fully and correctly implemented.
+Ask the reviewer to assess: correctness (edge cases, integration, error handling); test coverage and assertion strength; performance and efficiency; and elegance (readable, idiomatic design). If a plan or spec exists, also verify it's fully and correctly implemented.
 
 Ask for concrete fixes or patches where obvious, stronger tests for weak coverage, and better designs — including significant refactors when the end result would be clearly better (simpler, faster, or more robust), not just small in-place tweaks.
 
@@ -34,7 +34,7 @@ Report which reviewer model ran and whether the review was cross- or same-model.
 
 ## Step 3: Dispatch the reviewer subagent(s)
 
-Launch reviewers on the Step 2 model in read-only mode. Each returns, for its scope, a prioritized list of correctness bugs, test gaps, performance issues, and bloat/overengineering/elegance improvements (including refactor proposals) — each with a concrete fix — plus a plan-completion verdict if a plan exists.
+Launch reviewers on the Step 2 model in read-only mode. Each returns a prioritized list of findings for its scope, each with a concrete fix, plus a plan-completion verdict if a plan exists.
 
 - Use one subagent by default. Partition by feature/directory only when each slice needs deep independent review, shares little cross-cutting context, and serial review clearly costs more than dispatch and aggregation. Use one parallel layer, give each reviewer the shared context plus its slice, then aggregate findings and judge cross-cutting concerns yourself.
 

@@ -24,6 +24,7 @@ altenkirch
 altermagnets
 amorph
 AMSET
+Ångstroms
 anharmonic
 anharmonically
 anharmonicity
@@ -56,7 +57,6 @@ autobatching
 autoconvert
 autocorrelation
 autodiff
-Autoencoder
 autoencoder
 autoencoders
 autofeaturization
@@ -120,7 +120,6 @@ bosonic
 botros
 Botti
 bottlenecked
-BOWSR
 bowsr
 boxicons
 branin
@@ -138,7 +137,6 @@ calabi
 callability
 callees
 CALPHAD
-Canonicalization
 canonicalization
 canonicalize
 canonicalized
@@ -155,10 +153,10 @@ cclake
 centidegrees
 centrosymmetry
 Ceriotti
-CGCNN
 cgcnn
 chalcogen
 Changesets
+cheatsheet
 Checkpointable
 checkpointed
 checkpointing
@@ -239,7 +237,6 @@ crystaltoolkit
 Csanyi
 Csányi
 Cubuk
-CUDA
 cuda
 cuequivariance
 cuprate
@@ -292,6 +289,7 @@ diffeomorphisms
 differentiably
 diffusiveness
 diffusivities
+difluoride
 dihydrogen
 Dinh
 dipeptides
@@ -315,9 +313,9 @@ drautz
 dropna
 dtype
 Duhem
+Düsternbrooker
 dvar
 dynmat
-Düsternbrooker
 EDIFF
 Edisonian
 eigendecomposition
@@ -390,7 +388,6 @@ favicon
 featurization
 featurize
 featurized
-Featurizer
 featurizer
 featurizers
 featurizes
@@ -426,15 +423,14 @@ formamide
 fragmenter
 franz
 Frechet
+Fréchet
 Frenkel
 freqs
 frequentist
 friederike
-Frobenius
 frobenius
 frontmatter
 frozendict
-Fréchet
 fullname
 fullscreen
 funcs
@@ -444,12 +440,12 @@ functools
 functorch
 fworker
 Gabor
+Gábor
 gallate
 Galtür
 Gangan
 Ganose
 GANs
-Gantt
 gantt
 gaultois
 Gaussianization
@@ -475,7 +471,6 @@ gmail
 Goodfellow
 Gordan
 Grammarly
-Graphene
 graphene
 graphiql
 graphitization
@@ -488,7 +483,6 @@ Grüneisen
 gunicorn
 gurobi
 gzipped
-Gábor
 hackingmaterials
 Hadamard
 hafnate
@@ -509,7 +503,6 @@ heteroscedastically
 heteroscedasticity
 heteroskedastic
 heterostructure
-Heterostructures
 heterostructures
 heterovalent
 Heuslers
@@ -538,12 +531,10 @@ hyperoptimizing
 hyperparam
 hyperparameterized
 hyperparameters
-Hyperparams
 hyperparams
 hyperthreading
 IBRION
 icelake
-ICSD
 icsd
 idempotently
 ifcs
@@ -603,19 +594,17 @@ isovalent
 isovalue
 isovalues
 itertuples
+jäckel
 Jacobians
 JANAF
 Jang
-Janosh
 janosh
 jarib
 jarvis
 jobflow
 joomla
 judgements
-Jupyter
 jupyter
-jäckel
 jürgen
 Kaplan
 karpathy
@@ -635,7 +624,6 @@ Kolluru
 Kosiorek
 Kozynski
 KPOINT
-KPOINTS
 kpoints
 Kristoffel
 Kubaschewski
@@ -651,7 +639,6 @@ lanthanoid
 lanthanoids
 Laravel
 latexify
-LBFGS
 lbfgs
 LBNL
 leaderboard
@@ -691,7 +678,6 @@ Magnetoresistance
 magpy
 mailto
 MAML
-Marchenko
 marchenko
 MARD
 markdownlint
@@ -699,7 +685,6 @@ markdownlintrc
 markerclustererplus
 markowitz
 marquardt
-Matbench
 matbench
 matchen
 materialsproject
@@ -718,7 +703,6 @@ Matsci
 matsubara
 Mattergen
 Mattersim
-Matterviz
 matterviz
 maturin
 Mauguin
@@ -742,7 +726,6 @@ milli
 minibatch
 miniconda
 minimizations
-Minkowski
 minkowski
 misaligns
 miscalibration
@@ -766,7 +749,6 @@ monovariant
 monty
 MOSFET
 mousedown
-Moyo
 moyo
 moyopy
 mphil
@@ -834,11 +816,11 @@ ODAC
 oligomers
 oligotrophic
 omat
-Openbabel
 openbabel
 openequivariance
 openmp
 operationalizes
+ÖPNV
 optim
 OPTIMADE
 optimizer
@@ -887,7 +869,6 @@ Parametrizing
 Parinello
 Parrinello
 passivation
-Pastur
 pastur
 pathlib
 Pawley
@@ -941,10 +922,8 @@ polymorphs
 polysulfide
 polytope
 polytopes
-POSCAR
 poscar
 posteriori
-POTCAR
 potcar
 POTCARs
 Pourbaix
@@ -1001,7 +980,6 @@ qpoints
 quadrupolar
 quantile
 quasiharmonic
-Quasirandom
 quasirandom
 qubit
 Quickhull
@@ -1049,11 +1027,9 @@ Reuss
 revtex
 rgba
 rhombohedra
-Rhys
 rhys
 Ricci
 Rickard
-Riebesell
 riebesell
 Riebesell's
 riemannian
@@ -1064,13 +1040,11 @@ rmse
 RNVP
 robocrystallographer
 roboticists
-ROCAUC
 rocauc
 rocksalt
 roggenkamp
 Rokas
 rollouts
-Roostformer
 roostformer
 Rosen
 rotamers
@@ -1086,6 +1060,7 @@ sbatch
 scalings
 scherer
 schueler
+Schwarz
 scikit
 scipy
 scrollable
@@ -1114,9 +1089,8 @@ sklearn
 skopt
 skylake
 SLSQP
-SLURM
-Slurm
 slurm
+SMAX
 socio
 socketio
 Socony
@@ -1136,7 +1110,6 @@ SRME
 srun
 SSCHA
 SSOT
-StackBlitz
 stackblitz
 stateful
 staticman
@@ -1172,6 +1145,7 @@ subpages
 subpreambles
 subprojects
 subsampled
+subsamples
 subsampling
 subschema
 subselected
@@ -1202,7 +1176,6 @@ Svelte's
 sveltejs
 sveltekit
 svgo
-Svicons
 svicons
 Symlink
 symlinked
@@ -1278,7 +1251,6 @@ Trotthle
 tsne
 tutorific
 typeof
-Typst
 typst
 UCSB
 Uhlenbeck
@@ -1290,6 +1262,7 @@ Uncapitalize
 uncategorized
 Unconverged
 underbinding
+underbrace
 underconfidence
 underconstraining
 undercoordinated
@@ -1305,7 +1278,6 @@ underprediction
 underpredictions
 underpredicts
 undersampled
-Undisplaced
 undisplaced
 undoped
 unflipped
@@ -1336,6 +1308,7 @@ unsymmetrized
 unsynchronized
 unsynthesizable
 unsynthesized
+untargeted
 untrusted
 Ununhexium
 Ununoctium
@@ -1369,13 +1342,10 @@ virials
 Viridis
 virtualenv
 vite
-Vitest
 vitest
 voidzero
-Voigt
 voigt
 volker
-Voronoi
 voronoi
 voxelized
 waals
@@ -1399,11 +1369,9 @@ Wiberg
 wiedemann
 winton
 worktrees
-Wrenformer
 wrenformer
 Wulff
 wurtzite
-Wyckoff
 wyckoff
 wyckoffs
 xanchor
@@ -1434,5 +1402,3 @@ zopfli
 zopflipng
 zorder
 zotero
-Ångstroms
-ÖPNV

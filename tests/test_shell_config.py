@@ -8,6 +8,7 @@ import runpy
 import sqlite3
 import subprocess
 import sys
+import tomllib
 from datetime import datetime
 from pathlib import Path
 
@@ -19,21 +20,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 @pytest.mark.parametrize(
     ("rel_path", "setting"),
     [
-        ("dotfiles/.zshrc", "HISTORY_SUBSTRING_SEARCH_ENSURE_UNIQUE=1"),
-        ("dotfiles/.bashrc", "HISTCONTROL=ignoreboth:erasedups"),
         # Readline variables need `bind`; bare `set` only overwrites positional args.
         ("dotfiles/.bashrc", "bind 'set show-all-if-ambiguous on'"),
-        # Full loop line, not a bare path: prose elsewhere in the file matches a substring.
-        (
-            "setup/3-config.sh",
-            "for dest in ~/.agents/skills ~/.claude/skills",
-        ),
-        ("setup/3-config.sh", "AppleInterfaceStyleSwitchesAutomatically -bool true"),
-        ("setup/3-config.sh", "NSAutomaticDashSubstitutionEnabled -bool false"),
-        ("setup/3-config.sh", "KeyRepeat -int 2"),
-        ("setup/3-config.sh", "InitialKeyRepeat -int 15"),
-        ("setup/3-config.sh", "AppleICUForce24HourTime -bool true"),
-        ("setup/3-config.sh", "BatteryShowPercentage -bool true"),
         ("setup/3-config.sh", "socketfilterfw --setglobalstate on"),
         ("setup/system-settings.sh", "FileVault is On"),
     ],
@@ -188,9 +176,59 @@ def test_grcl(tmp_path: Path) -> None:
     assert os.path.isdir(f"{tmp_path}/wt-gone-dirty")
 
 
+def test_rio_config() -> None:
+    """Rio starts in an absolute ~/dev and maps the Command/Option line-editing keys."""
+    with open(f"{ROOT}/dotfiles/rio/config.toml", "rb") as toml_file:
+        config = tomllib.load(toml_file)
+
+    # Rio doesn't expand ~ in working-dir: with "~/dev" its window started no shell
+    assert os.path.isabs(config["working-dir"])
+    assert os.path.basename(config["working-dir"]) == "dev"
+    assert config["option-as-alt"] == "both"
+    assert config["confirm-before-quit"] is False
+    bindings = {
+        (bind["key"], bind["with"]): bind["esc"] for bind in config["bindings"]["keys"]
+    }
+    assert bindings == {
+        ("left", "super"): "\x01",
+        ("right", "super"): "\x05",
+        ("back", "super"): "\x15",
+        ("z", "alt"): "\x1f",
+    }
+
+
 @pytest.mark.parametrize("shell", ["/bin/bash", "/bin/zsh"])
-def test_configure_agents_prunes_renamed_skill_links(tmp_path: Path, shell: str) -> None:
-    """Links to renamed skills are removed; current and unrelated links stay."""
+def test_set_file_associations_replaces_handlers(tmp_path: Path, shell: str) -> None:
+    """Reruns leave one handler per content type and keep unrelated handlers."""
+    plist_path = f"{tmp_path}/launchservices.plist"
+    url_handler = {"LSHandlerURLScheme": "mailto", "LSHandlerRoleAll": "com.apple.mail"}
+    stale = {"LSHandlerContentType": "public.html", "LSHandlerRoleAll": "com.apple.safari"}
+    with open(plist_path, "wb") as plist_file:
+        plistlib.dump({"LSHandlers": [url_handler, stale], "other": 1}, plist_file)
+
+    pairs = "public.html com.brave.Browser public.plain-text com.microsoft.VSCode"
+    command = f"source {ROOT}/setup/3-config.sh && set_file_associations {plist_path} {pairs}"
+    for _ in range(2):  # idempotent: a rerun replaces rather than appends
+        subprocess.run([shell, "-c", command], check=True)
+    with open(plist_path, "rb") as plist_file:
+        result = plistlib.load(plist_file)
+
+    assert result == {
+        "LSHandlers": [
+            url_handler,
+            {"LSHandlerContentType": "public.html", "LSHandlerRoleAll": "com.brave.Browser"},
+            {
+                "LSHandlerContentType": "public.plain-text",
+                "LSHandlerRoleAll": "com.microsoft.VSCode",
+            },
+        ],
+        "other": 1,
+    }
+
+
+@pytest.mark.parametrize("shell", ["/bin/bash", "/bin/zsh"])
+def test_configure_agents(tmp_path: Path, shell: str) -> None:
+    """Link AGENTS.md and skills for Codex and Claude; prune only renamed-skill links."""
     dotfiles_dir = f"{tmp_path}/dev/dotfiles"
     os.makedirs(f"{dotfiles_dir}/agents/skills/new-name")
     open(f"{dotfiles_dir}/agents/AGENTS.md", "w").close()
@@ -205,5 +243,10 @@ def test_configure_agents_prunes_renamed_skill_links(tmp_path: Path, shell: str)
         env={**os.environ, "HOME": str(tmp_path), "DOTFILES_DIR": dotfiles_dir},
         check=True,
     )
+    agents_md = f"{dotfiles_dir}/agents/AGENTS.md"
+    assert os.readlink(f"{tmp_path}/.codex/AGENTS.md") == agents_md
+    assert os.readlink(f"{tmp_path}/dev/AGENTS.md") == agents_md
     assert sorted(os.listdir(skills_dir)) == ["new-name", "other-skill"]
-    assert os.readlink(f"{skills_dir}/new-name") == f"{dotfiles_dir}/agents/skills/new-name"
+    for linked_dir in (skills_dir, f"{tmp_path}/.agents/skills"):
+        new_skill = f"{dotfiles_dir}/agents/skills/new-name"
+        assert os.readlink(f"{linked_dir}/new-name") == new_skill

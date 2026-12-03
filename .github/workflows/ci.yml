@@ -17,13 +17,13 @@ jobs:
 
     steps:
       - name: Check out repo
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v6
+        uses: astral-sh/setup-uv@v10.4.1 # setup-uv publishes no moving major tags
 
       - name: Run prek
-        uses: j178/prek-action@v2
+        uses: j178/prek-action@v3.1.2 # v3 publishes no moving major tags
 
       - name: Install zsh
         run: sudo apt-get update -q && sudo apt-get install -y -q zsh

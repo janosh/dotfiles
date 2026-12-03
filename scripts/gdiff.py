@@ -331,10 +331,7 @@ def write_html_report(repo: str, rows: Sequence[LineRankRow], commit_lines: list
     """Write rows (plus a total) as an HTML report linking each file, returning its path."""
     repo_name = os.path.basename(repo)
     editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or "code"
-    try:
-        editor_cmd = os.path.basename(shlex.split(editor)[0])
-    except ValueError:
-        editor_cmd = os.path.basename(editor)
+    editor_cmd = os.path.basename(shlex.split(editor)[0])
     url_scheme = {"cursor": "cursor://file", "code": "vscode://file"}.get(
         editor_cmd.removesuffix("-insiders"), "file://"
     )
@@ -426,8 +423,7 @@ def main(args: Sequence[str] | None = None) -> int:
     else:
         report_path = write_html_report(repo, rows, commit_lines)
         report_url = "file://" + quote(report_path)
-        if not webbrowser.open(report_url) and sys.platform == "darwin":
-            subprocess.run([command_path("open"), report_path], check=False)
+        webbrowser.open(report_url)
         print(f"Opened {report_path}")
     return 0
 

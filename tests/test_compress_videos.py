@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import subprocess
+from contextlib import nullcontext
 from fractions import Fraction
 from pathlib import Path
 
@@ -89,23 +90,19 @@ def test_min_reduction(
         ) * os.path.getsize(source_path)
         frame_times: list[list[Fraction]] = []
         ffprobe = compress_videos.require_tool("ffprobe")
+        flags = [
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_frames",
+            "-show_streams",
+            "-of",
+            "json",
+        ]
         for file_path in (source_path, out_path):
             probe = json.loads(
-                subprocess.check_output(
-                    [
-                        ffprobe,
-                        "-v",
-                        "error",
-                        "-select_streams",
-                        "v:0",
-                        "-show_frames",
-                        "-show_streams",
-                        "-of",
-                        "json",
-                        file_path,
-                    ],
-                    text=True,
-                )
+                subprocess.check_output([ffprobe, *flags, file_path], text=True)
             )
             time_base = Fraction(probe["streams"][0]["time_base"])
             frame_times.append([frame["pts"] * time_base for frame in probe["frames"]])
@@ -205,6 +202,7 @@ def test_copy_macos_metadata_skips_only_protected_xattrs(
     assert f"Skipping unreadable protected attribute {unreadable}" in capsys.readouterr().out
 
 
+@pytest.mark.skipif(not os.path.isfile("/usr/bin/xattr"), reason="macOS xattr needed")
 def test_xattr_names_lists_attributes(tmp_path: Path) -> None:
     """xattr_names returns attribute names set on a file."""
     file_path = tmp_path / "file"
@@ -274,77 +272,49 @@ def test_rotated_video_vmaf_search(source_video: str, tmp_path: Path) -> None:
         assert compress_videos.display_matrix(stream) is not None
 
 
-@pytest.mark.parametrize(
-    ("source_side_data", "output_side_data", "error"),
-    [
-        (
-            [DOLBY_VISION],
-            [DOLBY_VISION | {"side_data_type": "DOVI configuration record"}],
-            None,
-        ),
-        ([DOLBY_VISION], [], "DOVI configuration record changed"),
-        (
-            [{"side_data_type": "Mastering display metadata", "max_luminance": "1000/1"}],
-            [],
-            "Mastering display",
-        ),
-        (
-            [],
-            [{"side_data_type": "Content light level metadata", "max_content": 1000}],
-            "Content light level",
-        ),
-    ],
-)
-def test_verify_output_checks_hdr_side_data(
-    source_side_data: list, output_side_data: list, error: str | None
-) -> None:
-    """Lost or altered HDR metadata (Dolby Vision, mastering, light level) is rejected."""
-    stream = {
-        "codec_type": "video",
-        "codec_name": "hevc",
-        "codec_tag_string": "hvc1",
-        "id": "0x1",
-    }
-    stream |= {"avg_frame_rate": "30/1", "pix_fmt": "yuv420p"}
-    source = {
-        "streams": [stream | {"side_data_list": source_side_data}],
-        "format": {"duration": "1"},
-    }
-    output = {
-        "streams": [stream | {"side_data_list": output_side_data}],
-        "format": {"duration": "1"},
-    }
-    if error is None:
-        compress_videos.verify_output(source, output, 0)
-        return
-    with pytest.raises(RuntimeError, match=error):
-        compress_videos.verify_output(source, output, 0)
+MASTERING = {"side_data_type": "Mastering display metadata", "max_luminance": "1000/1"}
+LIGHT_LEVEL = {"side_data_type": "Content light level metadata", "max_content": 1000}
 
 
 @pytest.mark.parametrize(
-    ("source_pix_fmt", "output_pix_fmt", "ten_bit", "error"),
+    ("source_changes", "output_changes", "ten_bit", "error"),
     [
-        ("yuv420p", "yuv420p10le", True, None),
-        ("yuv420p", "yuv420p", False, None),
-        ("yuv420p10le", "yuv420p10le", True, None),
-        ("yuv420p10le", "yuv420p10le", False, None),
-        ("yuv420p", "yuv420p", True, "pix_fmt"),
-        ("yuv420p", "yuv420p10le", False, "pix_fmt"),
-        ("yuv420p10le", "yuv420p", False, "pix_fmt"),
+        ({"side_data_list": [DOLBY_VISION]}, {"side_data_list": [DOLBY_VISION]}, False, None),
+        ({"side_data_list": [DOLBY_VISION]}, {}, False, "DOVI configuration record changed"),
+        ({"side_data_list": [MASTERING]}, {}, False, "Mastering display"),
+        ({}, {"side_data_list": [LIGHT_LEVEL]}, False, "Content light level"),
+        ({}, {"pix_fmt": "yuv420p10le"}, True, None),
+        ({}, {}, False, None),
+        ({"pix_fmt": "yuv420p10le"}, {"pix_fmt": "yuv420p10le"}, True, None),
+        ({"pix_fmt": "yuv420p10le"}, {"pix_fmt": "yuv420p10le"}, False, None),
+        ({}, {}, True, "pix_fmt"),
+        ({}, {"pix_fmt": "yuv420p10le"}, False, "pix_fmt"),
+        ({"pix_fmt": "yuv420p10le"}, {}, False, "pix_fmt"),
+    ],
+    ids=[
+        "dovi-kept",
+        "dovi-lost",
+        "mastering-lost",
+        "light-level-added",
+        "8bit-lifted",
+        "8bit-kept",
+        "10bit-kept-ten-bit",
+        "10bit-kept",
+        "8bit-not-lifted",
+        "8bit-lifted-unasked",
+        "10bit-dropped",
     ],
 )
-def test_verify_output_pixel_format(
-    source_pix_fmt: str, output_pix_fmt: str, *, ten_bit: bool, error: str | None
+def test_verify_output_rejects_stream_changes(
+    source_changes: dict, output_changes: dict, *, ten_bit: bool, error: str | None
 ) -> None:
-    """Only ten_bit may lift 8-bit to 10-bit; any other pixel format change is rejected."""
+    """Reject lost or altered HDR metadata; only ten_bit may lift 8-bit to 10-bit."""
     stream = {"codec_type": "video", "codec_name": "hevc", "codec_tag_string": "hvc1"}
-    stream |= {"id": "0x1", "avg_frame_rate": "30/1"}
-    source = {"streams": [stream | {"pix_fmt": source_pix_fmt}], "format": {"duration": "1"}}
-    output = {"streams": [stream | {"pix_fmt": output_pix_fmt}], "format": {"duration": "1"}}
-    if error is None:
-        compress_videos.verify_output(source, output, 0, ten_bit=ten_bit)
-        return
-    with pytest.raises(RuntimeError, match=error):
+    stream |= {"id": "0x1", "avg_frame_rate": "30/1", "pix_fmt": "yuv420p"}
+    source = {"streams": [stream | source_changes], "format": {"duration": "1"}}
+    output = {"streams": [stream | output_changes], "format": {"duration": "1"}}
+    expectation = pytest.raises(RuntimeError, match=error) if error else nullcontext()
+    with expectation:
         compress_videos.verify_output(source, output, 0, ten_bit=ten_bit)
 
 

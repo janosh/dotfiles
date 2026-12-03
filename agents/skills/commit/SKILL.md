@@ -7,7 +7,7 @@ description: "Stage, commit, and push changes in the current repository. Use onl
 
 ## Default (`/commit`)
 
-Stage **all** edits → commit with hooks → push. Coherent commits; short imperative summary + body focused on rationale.
+Stage **all** edits, other agents' included → commit with hooks → push. A plain `/commit` is the user's explicit override of AGENTS.md's `git add <your-files>` rule; `mine` restores it. Coherent commits; short imperative summary + body focused on rationale.
 
 `/commit` authorizes pushing to the branch's existing upstream unless followed by `local`. Don't stop to ask or fall back to a "never push unasked" rule; this skill is the ask.
 
@@ -37,6 +37,6 @@ Space-separated after `/commit`; combine freely.
 - Only when the user asks to commit, types `/commit`, or invokes a skill that chains into it (e.g. green-ci, cleanup wrap-up); invoking it on your own initiative is not a request
 - Stop and explain instead of committing when the diff looks unfinished (failing checks, half-done edits); still commit polish or bloat nits but call them out in your report
 - No debug/commented-out instrumentation
-- No force-push or amend unless the user explicitly requests it; invoking `amend` authorizes both for this operation only
+- No amend unless the user explicitly requests it (`amend` modifier), which authorizes the lease force-push for this operation only
 - Never stash/reset/checkout others' dirty files
 - No upstream → stop; don't invent `-u`
