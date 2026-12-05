@@ -832,6 +832,7 @@ Orthogonalize
 orthogonalized
 orthonormalized
 orthorhombically
+osascript
 OSZICAR
 OUTCAR
 Outcars
@@ -846,6 +847,7 @@ overindexing
 overpredict
 overpredicted
 overpredicting
+overprediction
 overpredictions
 overrepresentation
 overscan
@@ -1228,6 +1230,7 @@ torchvision
 touchstart
 tqdm
 tracelessness
+trackpad
 trafo
 trafos
 trainability
@@ -1299,6 +1302,7 @@ unregularized
 unrelaxed
 unrenormalized
 unrun
+unscrolled
 unshift
 unskip
 unsortable

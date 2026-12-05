@@ -176,6 +176,29 @@ def test_grcl(tmp_path: Path) -> None:
     assert os.path.isdir(f"{tmp_path}/wt-gone-dirty")
 
 
+TERMINAL_ICON = "/System/Applications/Utilities/Terminal.app/Contents/Resources/Terminal.icns"
+
+
+@pytest.mark.skipif(not os.path.isfile(TERMINAL_ICON), reason="macOS Terminal icon needed")
+@pytest.mark.parametrize("shell", ["/bin/bash", "/bin/zsh"])
+def test_set_app_icon(tmp_path: Path, shell: str) -> None:
+    """An app gets a Finder custom icon; a missing icon file fails loudly."""
+    app_path = f"{tmp_path}/Demo.app"
+    os.makedirs(f"{app_path}/Contents")
+    source = f"source {ROOT}/setup/3-config.sh && set_app_icon"
+
+    subprocess.run([shell, "-c", f"{source} {TERMINAL_ICON} {app_path}"], check=True)
+    assert os.path.getsize(f"{app_path}/Icon\r/..namedfork/rsrc") > 0  # icon data
+
+    missing = subprocess.run(
+        [shell, "-c", f"{source} {tmp_path}/missing.icns {app_path}"],
+        capture_output=True,
+        check=False,
+    )
+    assert missing.returncode != 0
+    assert b"no image at" in missing.stderr
+
+
 def test_rio_config() -> None:
     """Rio starts in an absolute ~/dev and maps the Command/Option line-editing keys."""
     with open(f"{ROOT}/dotfiles/rio/config.toml", "rb") as toml_file:
@@ -197,33 +220,29 @@ def test_rio_config() -> None:
     }
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="LaunchServices is macOS-only")
 @pytest.mark.parametrize("shell", ["/bin/bash", "/bin/zsh"])
-def test_set_file_associations_replaces_handlers(tmp_path: Path, shell: str) -> None:
-    """Reruns leave one handler per content type and keep unrelated handlers."""
-    plist_path = f"{tmp_path}/launchservices.plist"
-    url_handler = {"LSHandlerURLScheme": "mailto", "LSHandlerRoleAll": "com.apple.mail"}
-    stale = {"LSHandlerContentType": "public.html", "LSHandlerRoleAll": "com.apple.safari"}
-    with open(plist_path, "wb") as plist_file:
-        plistlib.dump({"LSHandlers": [url_handler, stale], "other": 1}, plist_file)
+def test_set_file_associations(shell: str) -> None:
+    """Pairs set the live default handler; an odd argument count fails loudly."""
+    source = f"source {ROOT}/setup/3-config.sh && set_file_associations"
+    # Re-assert the handler setup already configures, so the test changes no real state.
+    pair = "net.daringfireball.markdown com.microsoft.VSCode"
+    subprocess.run([shell, "-c", f"{source} {pair}"], check=True)
+    read_handler = (
+        "ObjC.castRefToObject($.LSCopyDefaultRoleHandlerForContentType("
+        '$("net.daringfireball.markdown"), $.kLSRolesAll)).js'
+    )
+    js_args = ["-l", "JavaScript", "-e", 'ObjC.import("CoreServices")', "-e", read_handler]
+    handler = subprocess.run(
+        ["/usr/bin/osascript", *js_args], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    assert handler.lower() == "com.microsoft.vscode"
 
-    pairs = "public.html com.brave.Browser public.plain-text com.microsoft.VSCode"
-    command = f"source {ROOT}/setup/3-config.sh && set_file_associations {plist_path} {pairs}"
-    for _ in range(2):  # idempotent: a rerun replaces rather than appends
-        subprocess.run([shell, "-c", command], check=True)
-    with open(plist_path, "rb") as plist_file:
-        result = plistlib.load(plist_file)
-
-    assert result == {
-        "LSHandlers": [
-            url_handler,
-            {"LSHandlerContentType": "public.html", "LSHandlerRoleAll": "com.brave.Browser"},
-            {
-                "LSHandlerContentType": "public.plain-text",
-                "LSHandlerRoleAll": "com.microsoft.VSCode",
-            },
-        ],
-        "other": 1,
-    }
+    odd = subprocess.run(
+        [shell, "-c", f"{source} public.html"], capture_output=True, text=True, check=False
+    )
+    assert odd.returncode != 0
+    assert "expected content-type/bundle-id pairs" in odd.stderr
 
 
 @pytest.mark.parametrize("shell", ["/bin/bash", "/bin/zsh"])

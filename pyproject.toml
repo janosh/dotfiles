@@ -23,7 +23,16 @@ isort.split-on-trailing-comma = false
   "PLR0913", # CLI options map 1:1 to keyword args
   "SIM905",  # "-a b -c".split() for argv flags reads like the shell command
 ]
-"tests/*" = ["INP001", "PLR0913", "S101"] # pytest: no __init__.py, fixtures as args, assert
+"tests/*" = [
+  "FBT001",  # parametrized bool args
+  "INP001",  # no __init__.py
+  "PLR0913", # fixtures as args
+  "PLR0917", # parametrized args are positional
+  "PLR2004", # expected values inline
+  "S101",    # assert
+  "S311",    # seeded random test data
+  "S607",    # tools (swiftc, mdutil) resolved from PATH
+]
 
 # Scripts are standalone files, not a package: put their dirs on the import path.
 [tool.pytest.ini_options]
@@ -62,6 +71,40 @@ language = "system"
 pass_filenames = false
 always_run = true
 
+# swift-format ships with Xcode; args holds its config, which both commands receive as $0.
+# The Swift and plist hooks need macOS: CI on Linux SKIPs them (.github/workflows/ci.yml).
+[[tool.prek.repos.hooks]]
+id = "swift-format"
+name = "swift-format"
+entry = """sh -c 'xcrun swift-format format -i --configuration "$0" "$@" && xcrun swift-format lint -s --configuration "$0" "$@"'"""
+args = ['{"version":1,"lineLength":120,"rules":{"AlwaysUseLowerCamelCase":false,"OneVariableDeclarationPerLine":false}}']
+language = "system"
+types = ["swift"]
+
+[[tool.prek.repos.hooks]]
+id = "swift-warnings"
+name = "swift warnings"
+# Seek's sources form one module, icon.swift is a script
+entry = """sh -c 'for src in "apps/seek/src/*" apps/seek/icon; do swiftc -typecheck -swift-version 5 -warnings-as-errors $src.swift || exit 1; done'"""
+language = "system"
+types = ["swift"]
+pass_filenames = false
+
+[[tool.prek.repos.hooks]]
+id = "plutil"
+name = "plutil lint"
+entry = "plutil -lint -s"
+language = "system"
+types = ["plist"]
+
+# shellcheck can't parse zsh, so at least syntax-check zsh scripts
+[[tool.prek.repos.hooks]]
+id = "zsh-syntax"
+name = "zsh syntax"
+entry = "zsh -c 'for file; do [[ $file == *zshrc ]] || head -1 $file | grep -q zsh || continue; zsh -n $file || exit 1; done' --"
+language = "system"
+types_or = ["shell", "zsh"]
+
 [[tool.prek.repos]]
 repo = "https://github.com/shellcheck-py/shellcheck-py"
 rev = "v0.11.0.1-1"
@@ -85,12 +128,12 @@ hooks = [
 ]
 
 [[tool.prek.repos]]
-repo = "https://github.com/igorshubovych/markdownlint-cli"
-rev = "v0.50.1"
+repo = "https://github.com/rvben/rumdl-pre-commit"
+rev = "v0.4.1"
 hooks = [
   # MD013: line too long
   # MD033: no inline HTML
-  { id = "markdownlint", args = ["--disable", "MD013", "MD033", "--"] },
+  { id = "rumdl-check", args = ["--disable", "MD013,MD033"] },
 ]
 
 [[tool.prek.repos]]

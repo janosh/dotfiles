@@ -3,6 +3,9 @@ working-dir = "/Users/janosh/dev" # Rio doesn't expand ~
 confirm-before-quit = false
 option-as-alt = "both"
 
+[colors]
+background = "#1e1e1e"
+
 # Rio has no defaults for these. ⌥ word jumps/deletes work via .zshrc.
 [bindings]
 keys = [
