@@ -447,3 +447,49 @@ def test_choose_quality(
         ten_bit=True,
     )
     assert quality == expected
+
+
+@pytest.fixture(scope="module")
+def open_gop_clip(tmp_path_factory: pytest.TempPathFactory) -> tuple[str, str]:
+    """A 6 s source and its open-GOP x265 encode with keyframes every 2 s."""
+    if not shutil.which("ffmpeg"):
+        pytest.skip("ffmpeg is required")
+    tmp_path = tmp_path_factory.mktemp("open_gop")
+    source, encoded = f"{tmp_path}/source.mp4", f"{tmp_path}/encoded.mp4"
+    subprocess.run(
+        [
+            *("ffmpeg", "-v", "error", "-f", "lavfi"),
+            *("-i", "testsrc2=size=640x360:rate=30:duration=6"),
+            *("-c:v", "hevc_videotoolbox", "-b:v", "20M", "-tag:v", "hvc1", source),
+        ],
+        check=True,
+    )
+    # open GOP with keyframes every 2 s: a seek just before one drops the frames shown
+    # before it, shifting where a plain seek (1.95 s) or the lead-in seek (1.9 s) starts
+    x265_params = "log-level=error:keyint=60:min-keyint=60:scenecut=0:open-gop=1:bframes=3"
+    subprocess.run(
+        [
+            *("ffmpeg", "-v", "error", "-i", source, "-c:v", "libx265", "-crf", "20"),
+            *("-x265-params", x265_params, "-pix_fmt", "yuv420p10le", encoded),
+        ],
+        check=True,
+    )
+    return source, encoded
+
+
+@pytest.mark.parametrize(
+    "start", [0.5, 1.95, 3.9], ids=["before-keyframe", "at-keyframe", "lead-at-keyframe"]
+)
+def test_vmaf_excerpt_aligned_at_open_gop_keyframe(
+    open_gop_clip: tuple[str, str], start: float
+) -> None:
+    """Excerpts of whole files compare the same frames even next to an x265 CRA keyframe."""
+    score = compress_videos.vmaf_score(
+        "ffmpeg",
+        *open_gop_clip,
+        stream_position=0,
+        window=(start, 1.0),
+        distorted_is_excerpt=False,
+        width=640,
+    )
+    assert score > 97  # misaligned it scores 35 to 90

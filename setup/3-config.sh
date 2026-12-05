@@ -63,22 +63,30 @@ link_dotfiles() {
   ln -sf "${DOTFILES_DIR}/dotfiles/rio/config.toml" ~/.config/rio/config.toml
 }
 
-# Set default apps in a LaunchServices plist ($1) from content-type/bundle-id pairs. Replaces
-# each type's handler instead of appending, so reruns don't pile up duplicates.
+# Set default apps from content-type/bundle-id pairs via LaunchServices: applies immediately,
+# no restart, and lsd can't overwrite it the way it can a hand-edited plist.
 set_file_associations() {
-  uv run --no-project python -c '
-import plistlib, sys
-path, *pairs = sys.argv[1:]
-handlers = dict(zip(pairs[::2], pairs[1::2]))
-with open(path, "rb") as file:
-    prefs = plistlib.load(file)
-prefs["LSHandlers"] = [
-    entry for entry in prefs.get("LSHandlers", [])
-    if entry.get("LSHandlerContentType") not in handlers
-] + [{"LSHandlerContentType": key, "LSHandlerRoleAll": val} for key, val in handlers.items()]
-with open(path, "wb") as file:
-    plistlib.dump(prefs, file)
-' "$@"
+  # shellcheck disable=SC2016 # ${...} are JS template literals
+  osascript -l JavaScript -e 'ObjC.import("CoreServices")' -e 'function run(argv) {
+  if (argv.length % 2) throw new Error("expected content-type/bundle-id pairs")
+  for (let idx = 0; idx < argv.length; idx += 2) {
+    const status = $.LSSetDefaultRoleHandlerForContentType($(argv[idx]), $.kLSRolesAll, $(argv[idx + 1]))
+    if (status !== 0) throw new Error(`${argv[idx]} -> ${argv[idx + 1]}: OSStatus ${status}`)
+  }
+}' "$@"
+}
+
+# Set an .icns ($1) as an app's ($2) Finder custom icon. Gatekeeper still accepts the app,
+# but reinstalls and upgrades drop the icon.
+set_app_icon() {
+  # shellcheck disable=SC2016 # ${...} are JS template literals
+  osascript -l JavaScript -e 'ObjC.import("AppKit")' -e 'function run([icon, app]) {
+  const image = $.NSImage.alloc.initWithContentsOfFile(icon)
+  if (image.isNil()) throw new Error(`no image at ${icon}`)
+  if (!$.NSWorkspace.sharedWorkspace.setIconForFileOptions(image, app, 0)) {
+    throw new Error(`could not set the icon of ${app}`)
+  }
+}' "$1" "$2" > /dev/null
 }
 
 # Write the same key to built-in and Bluetooth trackpad domains.
@@ -150,7 +158,7 @@ PY
 }
 
 configure_macos() {
-  local corner pnpm_config ls_plist
+  local corner pnpm_config
 
   # Ask for 'sudo' authentication.
   if sudo --non-interactive true 2> /dev/null; then
@@ -313,16 +321,17 @@ configure_macos() {
   echo '- Disable the "Are you sure you want to open this application?" dialog.'
   defaults write com.apple.LaunchServices LSQuarantine -bool false
 
-  # File associations (requires restart). https://apple.stackexchange.com/a/123834
-  local ls_domain=com.apple.LaunchServices/com.apple.launchservices.secure
-  ls_plist=$(mktemp)
-  defaults export "${ls_domain}" "${ls_plist}" &&
-    set_file_associations "${ls_plist}" \
-      net.daringfireball.markdown com.microsoft.VSCode \
-      public.plain-text com.microsoft.VSCode \
-      public.html com.brave.Browser &&
-    defaults import "${ls_domain}" "${ls_plist}"
-  rm -f "${ls_plist}"
+  echo '- Open Markdown and plain text in VS Code, HTML in Brave.'
+  set_file_associations \
+    net.daringfireball.markdown com.microsoft.VSCode \
+    public.plain-text com.microsoft.VSCode \
+    public.html com.brave.Browser
+
+  if [[ -d /Applications/rio.app ]]; then
+    echo '- Rio: use the stock Terminal icon (rerun after brew upgrades Rio).'
+    set_app_icon /System/Applications/Utilities/Terminal.app/Contents/Resources/Terminal.icns \
+      /Applications/rio.app
+  fi
 
   echo '- Disable power chime on connecting to power.'
   defaults write com.apple.PowerChime ChimeOnNoHardware -bool true
