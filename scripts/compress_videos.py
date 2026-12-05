@@ -28,6 +28,9 @@ Encoder = Literal["videotoolbox", "x265"]
 DEFAULT_JOBS = 1  # files encoded concurrently
 DEFAULT_TARGET_VMAF = 95.0  # near-transparent on 4K drone footage
 SAMPLE_SECONDS = 3.0  # length of each excerpt used to pick and check quality
+# Seconds decoded before an excerpt of a whole file: a seek next to an open-GOP keyframe
+# (x265 CRA) drops the frames shown before it, so excerpts are cut by timestamp instead
+SEEK_LEAD_SECONDS = 2.0
 VMAF_4K_WIDTH = 3000  # videos at least this wide are scored with VMAF's 4K model
 VMAF_MARGIN = 1.0  # final samples may score this far below the target (encoder variance)
 MIN_SIZE_REDUCTION = 0.1  # re-encodes saving less are rejected
@@ -382,15 +385,21 @@ def vmaf_score(
     """
     # Compare stored frames: autorotation would turn only the reference of a rotated
     # video, since excerpts lack the display matrix restored later from the source
-    seek = ["-hwaccel", "videotoolbox", "-noautorotate"]
-    seek += ["-ss", f"{window[0]:.3f}", "-t", f"{window[1]:.3f}"]
+    decode = ["-hwaccel", "videotoolbox", "-noautorotate"]
+    start, seconds = window
     model = "vmaf_4k_v0.6.1" if width >= VMAF_4K_WIDTH else "vmaf_v0.6.1"
+    if distorted_is_excerpt:  # repeat the plain seek the excerpt was encoded from
+        distorted_seek, trim = decode, ""
+        seek = [*decode, "-ss", f"{start:.3f}", "-t", f"{seconds:.3f}"]
+    else:  # decode both from SEEK_LEAD_SECONDS earlier and cut the same frames
+        lead = min(start, SEEK_LEAD_SECONDS)
+        seek = distorted_seek = [*decode, "-ss", f"{start - lead:.3f}"]
+        trim = f"trim=start={lead:.3f}:end={lead + seconds:.3f},"
     graph = (
-        "[0:v]format=yuv420p10le,setpts=PTS-STARTPTS[dist];"
-        f"[1:{stream_position}]format=yuv420p10le,setpts=PTS-STARTPTS[ref];"
+        f"[0:v]{trim}format=yuv420p10le,setpts=PTS-STARTPTS[dist];"
+        f"[1:{stream_position}]{trim}format=yuv420p10le,setpts=PTS-STARTPTS[ref];"
         f"[dist][ref]libvmaf=model=version={model}:n_subsample=2:n_threads={os.cpu_count()}"
     )
-    distorted_seek = seek[:3] if distorted_is_excerpt else seek
     command = [ffmpeg, "-hide_banner", "-nostdin", *distorted_seek, "-i", distorted_file]
     command += [*seek, "-i", reference_file, "-lavfi", graph, "-f", "null", "-"]
     result = subprocess.run(command, capture_output=True, text=True, check=False)

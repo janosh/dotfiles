@@ -1,41 +1,35 @@
-# macOS Setup Automation
+# dotfiles
 
-## Purpose
+My macOS setup: a one-command bootstrap for a fresh Mac, shell, git and terminal config, global rules and skills for coding agents, a Spotlight replacement app, and media utilities.
 
-Shell scripts and config to bootstrap a fresh macOS install (Homebrew, dotfiles, system defaults), plus agent rules/skills (Codex, Claude Code) and assorted utilities.
+## Bootstrap
 
-## Usage
-
-To run all automatic scripts in this repo, from a fresh machine or an existing checkout:
+From a fresh Mac or an existing checkout:
 
 ```sh
 zsh -c "$(curl -fsSL 'https://raw.githubusercontent.com/janosh/dotfiles/main/setup/main.sh')"
 ```
 
-It clones into `~/dev/dotfiles` (or updates an existing clone) and runs from there.
+It clones into `~/dev/dotfiles` (or updates the clone), then installs Homebrew and the [Brewfile](Brewfile), signs in to `gh`, symlinks the dotfiles, links agent rules and skills, adds login items, and applies macOS defaults (UI, trackpad, text replacements, file associations). Errors are logged to `~/Desktop/install_errors.log`. Manual steps, e.g. for iCloud "Desktop & Documents" sync, are in [setup/notes.md](setup/notes.md).
 
-**New Mac Setup Note:** When setting up new Macs with iCloud "Desktop & Documents" sync enabled, check [notes/to-self.md](notes/to-self.md) for steps to handle duplicate `Documents` folders.
-
-## Organization
+## Contents
 
 ```text
 .
-├── agents/AGENTS.md           # global agent rules (source for ~/dev/AGENTS.md symlink)
-├── agents/skills/             # agent skills symlinked into Codex/Claude
-├── dotfiles/                  # .zshrc (macOS), .bashrc + shared aliases, git, Rio terminal, cspell dict, text replacements
-├── notes/                     # personal runbooks (Mac setup, agents, etc.)
-├── setup/                     # macOS bootstrap scripts
-├── scripts/                   # one-off utilities
-└── tests/                     # pytest suite for shell config and agent skill scripts
+├── setup/        # bootstrap: numbered scripts define functions, main.sh runs them in order
+├── dotfiles/     # .zshrc, .bashrc + shared aliases, git config, Rio terminal, cspell dict, text replacements
+├── agents/       # AGENTS.md (global agent rules, linked to ~/dev/AGENTS.md) and skills for Claude Code and Codex
+├── apps/seek/    # Seek: Cmd+Space fuzzy finder for every file on the Mac, plus content search, contacts and a calculator
+├── scripts/      # video compression (HEVC, keeps all metadata), screenshot compression, Mylio photo renaming, git line stats
+└── tests/        # pytest suite for shell config, Seek and scripts, run by prek in CI
 ```
 
-Setup scripts are prefixed with numbers and define functions only. `setup/main.sh` sources them and runs the install sequence.
-
-If you wish to run only parts of the setup process, source the appropriate script(s) and call the respective functions. They locate the repo via `DOTFILES_DIR`, which `main.sh` normally sets, and helpers like `renew_sudo` live in `1-setup.sh`:
+To run only part of the setup, source the scripts and call their functions (`DOTFILES_DIR` locates the repo):
 
 ```sh
 export DOTFILES_DIR=~/dev/dotfiles
-source setup/1-setup.sh
-source setup/2-apps.sh
+source setup/1-setup.sh && source setup/2-apps.sh
 ask_details && brew_install
 ```
+
+Seek installs separately with `zsh apps/seek/install.sh`. In its panel, ⌘/ lists every filter and key, and ⌘, sets the shortcut, the editor for ⌘E and extra folders to leave out of the index.
