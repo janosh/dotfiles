@@ -1,0 +1,23 @@
+# Shared hooks for prek/pre-commit. Use from another repo with:
+#   [[tool.prek.repos]]
+#   repo = "https://github.com/janosh/dotfiles"
+#   rev = "<commit sha>"
+#   hooks = [{ id = "typstyle" }, { id = "typst-compile" }]
+
+# Pinned typstyle release binary (version and checksums in scripts/typstyle.sh).
+# --line-width only wraps code; prose stays one line per paragraph (no --wrap-text).
+- id: typstyle
+  name: typstyle
+  description: Format Typst files with typstyle
+  entry: scripts/typstyle.sh -i --line-width 100
+  language: script
+  files: \.typ$
+
+# Uses the typst CLI on PATH (brew "typst" in Brewfile). Pass args: ["--root", "dir"] when
+# files import root-absolute paths ("/x.typ") relative to a subdirectory.
+- id: typst-compile
+  name: typst compile
+  description: Fail if a Typst file does not compile
+  entry: scripts/typst-compile.sh
+  language: script
+  files: \.typ$
