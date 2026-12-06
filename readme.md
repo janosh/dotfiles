@@ -20,7 +20,7 @@ It clones into `~/dev/dotfiles` (or updates the clone), then installs Homebrew a
 ├── dotfiles/     # .zshrc, .bashrc + shared aliases, git config, Rio terminal, cspell dict, text replacements
 ├── agents/       # AGENTS.md (global agent rules, linked to ~/dev/AGENTS.md) and skills for Claude Code and Codex
 ├── apps/seek/    # Seek: Cmd+Space fuzzy finder for every file on the Mac, plus content search, contacts and a calculator
-├── scripts/      # video compression (HEVC, keeps all metadata), screenshot compression, Mylio photo renaming, git line stats
+├── scripts/      # video compression (HEVC, keeps all metadata), screenshot compression, Mylio photo renaming, git line stats, Typst hooks
 └── tests/        # pytest suite for shell config, Seek and scripts, run by prek in CI
 ```
 
@@ -33,3 +33,5 @@ ask_details && brew_install
 ```
 
 Seek installs separately with `zsh apps/seek/install.sh`. In its panel, ⌘/ lists every filter and key, and ⌘, sets the shortcut, the editor for ⌘E and extra folders to leave out of the index.
+
+`.pre-commit-hooks.yaml` shares two prek hooks with Typst repos: `typstyle` formats with a pinned, SHA-256-verified release binary and `typst-compile` fails on files that don't compile. Add them under `repo = "https://github.com/janosh/dotfiles"` with `hooks = [{ id = "typstyle" }, { id = "typst-compile" }]`.
