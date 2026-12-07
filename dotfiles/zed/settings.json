@@ -1,0 +1,49 @@
+{
+  "diff_view_style": "split",
+  "cli_default_open_behavior": "existing_window",
+  "base_keymap": "VSCode",
+  "theme": "Panda",
+  "icon_theme": "Material Icon Theme",
+  "auto_install_extensions": {
+    "codebook": true,
+    "git-firefly": true,
+    "latex": true,
+    "material-icon-theme": true,
+    "panda-theme": true,
+    "rainbow-csv": true,
+    "svelte": true,
+    "swift": true,
+    "toml": true,
+    "typst": true
+  },
+  "buffer_font_size": 14,
+  "soft_wrap": "editor_width",
+  "tab_size": 2,
+  "telemetry": { "metrics": false },
+  "project_panel": { "dock": "left" },
+  "outline_panel": { "dock": "left" },
+  "git_panel": { "dock": "left" },
+  "collaboration_panel": { "dock": "left" },
+  "terminal": { "dock": "right" },
+  "agent": {
+    "dock": "right",
+    "threads_sidebar": { "position": "right", "auto_open": false }
+  },
+  "file_scan_exclusions": [
+    "**/.ipynb_checkpoints",
+    "**/.pytest_cache",
+    "**/.ruff_cache",
+    "**/.venv",
+    "**/__pycache__",
+    "**/.coverage",
+    "..."
+  ],
+  "file_types": { "Markdown": ["*.svx"] },
+  "languages": {
+    "Python": {
+      "tab_size": 4,
+      "wrap_guides": [88, 100, 120],
+      "language_servers": ["ty", "ruff", "codebook"]
+    }
+  }
+}

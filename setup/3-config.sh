@@ -61,6 +61,12 @@ link_dotfiles() {
 
   mkdir -p ~/.config/rio
   ln -sf "${DOTFILES_DIR}/dotfiles/rio/config.toml" ~/.config/rio/config.toml
+
+  mkdir -p ~/.config/zed
+  ln -sf "${DOTFILES_DIR}/dotfiles/zed/settings.json" ~/.config/zed/settings.json
+
+  mkdir -p ~/.config/codebook
+  ln -sf "${DOTFILES_DIR}/dotfiles/codebook/codebook.toml" ~/.config/codebook/codebook.toml
 }
 
 # Set default apps from content-type/bundle-id pairs via LaunchServices: applies immediately,
@@ -321,10 +327,10 @@ configure_macos() {
   echo '- Disable the "Are you sure you want to open this application?" dialog.'
   defaults write com.apple.LaunchServices LSQuarantine -bool false
 
-  echo '- Open Markdown and plain text in VS Code, HTML in Brave.'
+  echo '- Open Markdown and plain text in Zed, HTML in Brave.'
   set_file_associations \
-    net.daringfireball.markdown com.microsoft.VSCode \
-    public.plain-text com.microsoft.VSCode \
+    net.daringfireball.markdown dev.zed.Zed \
+    public.plain-text dev.zed.Zed \
     public.html com.brave.Browser
 
   if [[ -d /Applications/rio.app ]]; then

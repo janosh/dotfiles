@@ -1,6 +1,5 @@
 """Tests for gdiff reporting."""
 
-import os
 import subprocess
 from pathlib import Path
 
@@ -43,24 +42,24 @@ def changed_repo(tmp_path: Path) -> str:
 @pytest.mark.parametrize(
     ("args", "expected"),
     [
-        ([], ("table", 0, "n", "local", [])),
-        (["--sort=a"], ("table", 0, "a", "local", [])),
-        (["--staged"], ("table", 0, "n", "staged", [])),
-        (["-s"], ("table", 0, "n", "staged", [])),
-        (["--staged-files"], ("table", 0, "n", "staged_files", [])),
-        (["--unstaged"], ("table", 0, "n", "unstaged", [])),
-        (["-u"], ("table", 0, "n", "unstaged", [])),
-        (["@~2"], ("table", 0, "n", "history", ["@~2"])),
-        (["main...@"], ("table", 0, "n", "diff", ["main...@"])),
-        (["main..@"], ("table", 0, "n", "diff", ["main..@"])),
-        (["--history", "main...@"], ("table", 0, "n", "history", ["main...@"])),
-        (["--history", "--since=1.year"], ("table", 0, "n", "history", ["--since=1.year"])),
-        (["--since=1.year"], ("table", 0, "n", "history", ["--since=1.year"])),
-        (["--local", "--", "*.py"], ("table", 0, "n", "local", ["--", "*.py"])),
+        ([], (0, "n", "local", [])),
+        (["--sort=a"], (0, "a", "local", [])),
+        (["--staged"], (0, "n", "staged", [])),
+        (["-s"], (0, "n", "staged", [])),
+        (["--staged-files"], (0, "n", "staged_files", [])),
+        (["--unstaged"], (0, "n", "unstaged", [])),
+        (["-u"], (0, "n", "unstaged", [])),
+        (["@~2"], (0, "n", "history", ["@~2"])),
+        (["main...@"], (0, "n", "diff", ["main...@"])),
+        (["main..@"], (0, "n", "diff", ["main..@"])),
+        (["--history", "main...@"], (0, "n", "history", ["main...@"])),
+        (["--history", "--since=1.year"], (0, "n", "history", ["--since=1.year"])),
+        (["--since=1.year"], (0, "n", "history", ["--since=1.year"])),
+        (["--local", "--", "*.py"], (0, "n", "local", ["--", "*.py"])),
     ],
 )
 def test_parse_args_selects_source(
-    args: list[str], expected: tuple[str, int, str, str, list[str]]
+    args: list[str], expected: tuple[int, str, str, list[str]]
 ) -> None:
     """Parse source and passthrough args."""
     assert gdiff.parse_args(args) == expected
@@ -128,16 +127,6 @@ def test_revision_sources_and_commit_summaries(
         "   +1  other.txt\n"
         "   +2  history.txt\n"
         "   +3  total\n"
-    )
-    assert gdiff.main(["--markdown", "@~2"]) == 0
-    assert capsys.readouterr().out == (
-        f"{commit_shas[0]} (2 files) two\n"
-        f"{commit_shas[1]} (1 files) one\n\n"
-        "| Lines | File |\n"
-        "| ---: | --- |\n"
-        "| +1 | `other.txt` |\n"
-        "| +2 | `history.txt` |\n"
-        "| +3 | `total` |\n"
     )
     assert gdiff.main(["-n", "1", "@~2"]) == 0  # keeps the top-ranked file, not the bottom
     assert capsys.readouterr().out.endswith("   +2  history.txt\n   +2  total\n")
@@ -272,45 +261,6 @@ def test_print_table_formats_and_colors_rows(
     monkeypatch.delenv("FORCE_COLOR")
     gdiff.print_table([(2, 2, 0, "added.py")])
     assert capsys.readouterr().out == "lines  file\n   +2  added.py\n   +2  total\n"
-
-
-def test_html_report_formats_rows_and_omits_total_link(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """HTML report formats added/removed rows and leaves total unlinked."""
-    repo = str(tmp_path)
-    run_git(repo, "init")
-    (tmp_path / "base.txt").write_text("base\n", encoding="utf-8")
-    (tmp_path / "tests").mkdir()
-    (tmp_path / "tests/removed.py").write_text("old\n", encoding="utf-8")
-    commit_all(repo, "initial")
-    (tmp_path / "tests/removed.py").write_text("", encoding="utf-8")
-    (tmp_path / "src").mkdir()
-    (tmp_path / "src/added.py").write_text("new\n", encoding="utf-8")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("VISUAL", "code-insiders --wait")
-    opened_urls: list[str] = []
-    monkeypatch.setattr(gdiff.webbrowser, "open", lambda url: opened_urls.append(url) or True)
-    assert gdiff.main(["--html"]) == 0
-    report_path = capsys.readouterr().out.removeprefix("Opened ").strip()
-    with open(report_path, encoding="utf-8") as report_file:
-        report_html = report_file.read()
-    os.remove(report_path)
-    added_row = next(line for line in report_html.splitlines() if "src/added.py" in line)
-    removed_row = next(line for line in report_html.splitlines() if "tests/removed.py" in line)
-    total_row = next(line for line in report_html.splitlines() if "<code>total</code>" in line)
-    assert '<span class="added">+1</span>' in added_row
-    assert 'class="code-file"' in added_row
-    assert " = " not in added_row
-    assert '<span class="removed">-1</span>' in removed_row
-    assert 'class="test-file"' in removed_row
-    assert "net-negative" not in removed_row
-    assert '<span class="removed">-0</span>' not in report_html
-    assert "href=" not in total_row
-    # quote() keeps a single slash after the scheme (3.14's pathname2url adds "//").
-    toplevel = run_git(repo, "rev-parse", "--show-toplevel")
-    assert f'href="vscode://file{toplevel}/src/added.py"' in added_row
-    assert opened_urls == [f"file://{report_path}"]
 
 
 @pytest.mark.parametrize(
