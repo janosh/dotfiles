@@ -31,4 +31,4 @@ jobs:
           SKIP: swift-format,swift-warnings,plutil # need macOS (Xcode, plutil)
 
       - name: Run tests
-        run: uv run --with pytest pytest
+        run: uv run --with pytest --with pillow pytest

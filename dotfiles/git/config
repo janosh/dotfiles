@@ -2,9 +2,6 @@
 	name = Janosh Riebesell
 	email = janosh.riebesell@gmail.com
 
-[github]
-	user = janosh
-
 # === Credentials ===
 # osxkeychain comes from Homebrew's system gitconfig. Empty helper clears it for GitHub, so gh
 # supplies its token for HTTPS GitHub ops.
@@ -17,7 +14,6 @@
 
 # === Core ===
 [core]
-	editor = code --wait
 	# Git's default paths; set explicitly so they still work if XDG_CONFIG_HOME changes.
 	attributesfile = ~/.config/git/attributes
 	excludesfile = ~/.config/git/ignore

@@ -1,13 +1,14 @@
 # /// script
+# requires-python = ">=3.14"  # unparenthesized except (PEP 758)
 # dependencies = ["pillow"]
 # ///
-"""Compress screenshots dropped into ~/Desktop, then move them to ~/Downloads.
+"""Compress images added to ~/Downloads (where screenshots are saved) in place.
 
 PNG files are capped at 2000px wide, quantized with pngquant and shrunk with
 zopflipng; JPGs are re-saved with Pillow. Run from a Folder Action ('Folder Actions
-Setup.app') watching ~/Desktop with inputs passed as arguments:
-    ~/.local/bin/uv run ~/dev/dotfiles/scripts/compress_screenshots.py "$@"
-Requires: brew install pngquant zopfli imagemagick (uv installs pillow from the header above)
+Setup.app') on ~/Downloads whose Run Shell Script step passes input as arguments:
+    ~/.local/bin/uv run --quiet ~/dev/dotfiles/scripts/compress_screenshots.py "$@"
+Requires: brew install pngquant zopfli (uv installs pillow from the header above)
 If the action never triggers, toggle "Enable Folder Actions" in that app.
 """
 
@@ -22,13 +23,17 @@ from PIL import Image
 
 HOME = os.path.expanduser("~")
 EXTS = (".png", ".jpg", ".jpeg")
+MAX_WIDTH = 2000
 
 
 def compress_png(file_path: str, tools: dict[str, str]) -> None:
-    """Cap a PNG's width at 2000px, quantize it to 32 colors and shrink it in place."""
+    """Cap a PNG's width at MAX_WIDTH, quantize it to 32 colors and shrink it in place."""
     # Resize first: interpolation after quantizing would reintroduce thousands of colors.
-    # '>' only shrinks (no shell here, so no quotes around it)
-    run([tools["mogrify"], "-resize", "2000>", file_path], capture_output=True, check=False)
+    with Image.open(file_path) as img:
+        if img.width > MAX_WIDTH:
+            # thumbnail keeps the aspect ratio, PNG save keeps the ICC profile
+            img.thumbnail((MAX_WIDTH, img.height), Image.Resampling.LANCZOS)
+            img.save(file_path, dpi=img.info.get("dpi"))
     # check=False: pngquant exits 98/99 when the result would not be smaller
     run(
         [tools["pngquant"], "32", "--skip-if-larger", "--ext", ".png", "--force", file_path],
@@ -40,7 +45,7 @@ def compress_png(file_path: str, tools: dict[str, str]) -> None:
 
 os.environ["PATH"] += ":/opt/homebrew/bin"  # Folder Actions run with a minimal PATH
 try:
-    tools = {name: which(name) or "" for name in ("pngquant", "mogrify", "zopflipng")}
+    tools = {name: which(name) or "" for name in ("pngquant", "zopflipng")}
     if missing := [name for name, path in tools.items() if not path]:
         raise FileNotFoundError(f"Missing required binaries: {', '.join(missing)}")
 
@@ -57,9 +62,8 @@ try:
             compress_png(file_path, tools)
         else:
             Image.open(file_path).save(file_path, quality=75, optimize=True)
-        os.rename(file_path, f"{HOME}/Downloads/{os.path.basename(file_path)}")
 
-except (OSError, ValueError):
+except OSError, ValueError:
     with open(f"{HOME}/Downloads/compress-screenshot.log", "a", encoding="utf-8") as log:
         log.write(f"{time.strftime('%H:%M:%S')}\n{sys.executable=}\n{os.environ['PATH']=}\n")
         log.write(f"{traceback.format_exc()}\n")

@@ -3,24 +3,18 @@
 import argparse
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import sys
-import tempfile
-import webbrowser
 from collections import Counter
 from collections.abc import Callable, Sequence
-from html import escape
-from urllib.parse import quote
 
 LineRankRow = tuple[int, int, int, str]
 CommitSummary = tuple[str, int, str]
-ParsedArgs = tuple[str, int, str, str, list[str]]
+ParsedArgs = tuple[int, str, str, list[str]]
 CODE_EXT_PATTERN = re.compile(r"\.(?:c|cpp|css|go|html|js|jsx|py|rs|svelte|ts|tsx)")
 ANSI_RESET = "\033[0m"
-# Keyed by the kinds line_expr passes to its style callback and file_kind returns; both
-# double as HTML classes.
+# Keyed by the kinds line_expr passes to its style callback and file_kind returns.
 ANSI_BY_KIND = {
     "added": "\033[32m",
     "net-positive": "\033[32m",
@@ -29,21 +23,6 @@ ANSI_BY_KIND = {
     "code-file": "\033[34m",
     "test-file": "\033[33m",
 }
-HTML_STYLE = """
-body { color: #222; font-family: -apple-system, BlinkMacSystemFont, sans-serif; margin: 2rem; }
-table { border-collapse: collapse; width: 100%; }
-th, td { border-bottom: 1px solid #ddd; padding: 0.35rem 0.5rem; text-align: left; }
-th { position: sticky; top: 0; background: white; }
-td.num, th.num { font-variant-numeric: tabular-nums; text-align: right; }
-tr:hover { background: #f7f7f7; }
-a { color: inherit; text-decoration-color: #999; text-underline-offset: 0.15rem; }
-a:hover { text-decoration-color: currentColor; }
-code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-.added, .net-positive { color: #16a34a; }
-.removed, .net-negative { color: #dc2626; }
-.code-file { color: #2563eb; }
-.test-file { color: #ca8a04; }
-""".strip()
 
 
 def parse_args(args: Sequence[str]) -> ParsedArgs:
@@ -60,34 +39,23 @@ def parse_args(args: Sequence[str]) -> ParsedArgs:
             "  gdiff @~5\n"
             "  gdiff 1a2b3c4\n"
             "  gdiff --unstaged -- '*.py'\n"
-            "  gdiff -n 25 --markdown\n"
-            "  gdiff --history --html --since=1.year\n"
+            "  gdiff -n 25\n"
+            "  gdiff --history --since=1.year\n"
             "  gdiff --history --author='Jane Doe' -- '*.py'"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("-n", "--limit", type=int, default=0)
     parser.add_argument("--sort", choices=["a", "r", "n"], default="n")
-    for dest, flags_by_const in (
-        (
-            "source_name",
-            {
-                "local": ["--local"],
-                "staged": ["-s", "--staged"],
-                "staged_files": ["--staged-files"],
-                "unstaged": ["-u", "--unstaged"],
-                "history": ["--history"],
-            },
-        ),
-        (
-            "format_name",
-            {"table": ["--table"], "markdown": ["--md", "--markdown"], "html": ["--html"]},
-        ),
-    ):
-        group = parser.add_mutually_exclusive_group()
-        for const, flags in flags_by_const.items():
-            group.add_argument(*flags, dest=dest, action="store_const", const=const)
-    parser.set_defaults(format_name="table")
+    sources = parser.add_mutually_exclusive_group()
+    for const, flags in {
+        "local": ["--local"],
+        "staged": ["-s", "--staged"],
+        "staged_files": ["--staged-files"],
+        "unstaged": ["-u", "--unstaged"],
+        "history": ["--history"],
+    }.items():
+        sources.add_argument(*flags, dest="source_name", action="store_const", const=const)
 
     parsed_args, git_args = parser.parse_known_args(args)
     if parsed_args.limit < 0:
@@ -99,7 +67,7 @@ def parse_args(args: Sequence[str]) -> ParsedArgs:
     source_name = parsed_args.source_name or (
         "diff" if has_revision_range else "history" if git_args else "local"
     )
-    return parsed_args.format_name, parsed_args.limit, parsed_args.sort, source_name, git_args
+    return parsed_args.limit, parsed_args.sort, source_name, git_args
 
 
 def pathspec_index(git_args: Sequence[str]) -> int:
@@ -241,7 +209,7 @@ def collect_line_rank_rows(
             try:
                 with open(f"{repo}/{file_path}", encoding="utf-8") as file:
                     added = sum(1 for _line in file)
-            except (OSError, UnicodeDecodeError):
+            except OSError, UnicodeDecodeError:
                 continue
             if added:
                 rows.append((added, added, 0, file_path))
@@ -327,60 +295,9 @@ def file_kind(file_path: str) -> str:
     return "code-file" if CODE_EXT_PATTERN.fullmatch(ext) else ""
 
 
-def write_html_report(repo: str, rows: Sequence[LineRankRow], commit_lines: list[str]) -> str:
-    """Write rows (plus a total) as an HTML report linking each file, returning its path."""
-    repo_name = os.path.basename(repo)
-    editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or "code"
-    editor_cmd = os.path.basename(shlex.split(editor)[0])
-    url_scheme = {"cursor": "cursor://file", "code": "vscode://file"}.get(
-        editor_cmd.removesuffix("-insiders"), "file://"
-    )
-    html_row_lines: list[str] = []
-    for row in [*rows, total_row(rows)]:
-        file_path = row[3]
-        file_class = file_kind(file_path)
-        class_attr = f' class="{file_class}"' if file_class else ""
-        file_cell = f"<code{class_attr}>{escape(file_path)}</code>"
-        if file_path != "total":
-            file_url = url_scheme + quote(f"{repo}/{file_path}")
-            file_cell = f'<a href="{escape(file_url, quote=True)}">{file_cell}</a>'
-        line_html = line_expr(row, lambda kind, text: f'<span class="{kind}">{text}</span>')
-        html_row_lines.append(f'<tr><td class="num">{line_html}</td><td>{file_cell}</td></tr>')
-    html_rows = "\n".join(html_row_lines)
-    commit_text = escape("\n".join(commit_lines))
-    commits_html = f"<h2>Commits</h2>\n<pre>{commit_text}</pre>\n" if commit_text else ""
-    with tempfile.NamedTemporaryFile(
-        "w", delete=False, encoding="utf-8", prefix="gdiff-", suffix=".html"
-    ) as report_file:
-        report_file.write(
-            f"""<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<title>Line Rank: {escape(repo_name)}</title>
-<style>
-{HTML_STYLE}
-</style>
-</head>
-<body>
-<h1>Line Rank: <code>{escape(repo_name)}</code></h1>
-<p>Sorted by net lines added. Source: <code>{escape(repo)}</code></p>
-{commits_html}<table>
-<thead><tr><th class="num">Lines</th><th>File</th></tr></thead>
-<tbody>
-{html_rows}
-</tbody>
-</table>
-</body>
-</html>
-"""
-        )
-    return report_file.name
-
-
 def main(args: Sequence[str] | None = None) -> int:
     """Run the git line rank CLI."""
-    format_name, limit, sort_name, source_name, git_args = parse_args(
+    limit, sort_name, source_name, git_args = parse_args(
         sys.argv[1:] if args is None else args
     )
     repo = git_stdout(["rev-parse", "--show-toplevel"], "gdiff: not inside a git repo", 2)
@@ -409,22 +326,9 @@ def main(args: Sequence[str] | None = None) -> int:
             file_count = int(file_count_match[1]) if file_count_match else 0
             summaries.append((sha, file_count, message))
         commit_lines = commit_summary_lines(summaries)
-    if format_name != "html" and commit_lines:
+    if commit_lines:
         print(*commit_lines, sep="\n", end="\n\n")
-    if format_name == "table":
-        print_table(rows)
-    elif format_name == "markdown":
-        print("| Lines | File |")
-        print("| ---: | --- |")
-        for row in [*rows, total_row(rows)]:
-            file_path = row[3]
-            md_file_path = file_path.replace("|", "\\|").replace("`", "&#96;")
-            print(f"| {line_expr(row)} | `{md_file_path}` |")
-    else:
-        report_path = write_html_report(repo, rows, commit_lines)
-        report_url = "file://" + quote(report_path)
-        webbrowser.open(report_url)
-        print(f"Opened {report_path}")
+    print_table(rows)
     return 0
 
 

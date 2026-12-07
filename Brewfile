@@ -8,13 +8,10 @@ brew "gpac" # provides MP4Box for preserving non-video tracks and metadata
 brew "gh"
 brew "git"
 brew "jq"
-brew "imagemagick"
 brew "mas" # required to install Mac App Store apps below
 brew "node"
 brew "pngquant"
 brew "pnpm"
-brew "python"
-brew "rename"
 brew "ripgrep"
 brew "rsync"
 brew "shellcheck"
@@ -41,7 +38,7 @@ cask "rectangle"
 cask "rio" # terminal, config in dotfiles/rio
 cask "slack"
 cask "telegram"
-cask "visual-studio-code"
+cask "zed" # default editor (git, Seek, Markdown and text files)
 cask "zoom"
 cask "zotero"
 

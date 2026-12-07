@@ -1,6 +1,6 @@
 [tool.ruff]
 line-length = 95
-target-version = "py312"
+target-version = "py314"
 
 [tool.ruff.lint]
 select = ["ALL"]
@@ -10,6 +10,7 @@ ignore = [
   "EM",     # msg = ... before every raise only adds indirection
   "PTH",    # prefer os.path over pathlib per project convention
   "S603",   # flags every subprocess call; all calls pass argv lists, never shell=True
+  "TC003",  # stdlib imports used only in annotations cost nothing; TYPE_CHECKING blocks add noise
   "TRY003", # inline exception messages beat one exception class per message
 ]
 pydocstyle.convention = "google"

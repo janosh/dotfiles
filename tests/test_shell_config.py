@@ -199,6 +199,37 @@ def test_set_app_icon(tmp_path: Path, shell: str) -> None:
     assert b"no image at" in missing.stderr
 
 
+def test_link_dotfiles(tmp_path: Path) -> None:
+    """Link each dotfile to its repo file; Zed and Codebook configs parse."""
+    subprocess.run(
+        ["/bin/zsh", "-c", f"source {ROOT}/setup/3-config.sh && link_dotfiles"],
+        env={**os.environ, "HOME": str(tmp_path), "DOTFILES_DIR": ROOT},
+        check=True,
+    )
+    links = {
+        os.path.relpath(f"{dir_path}/{name}", tmp_path): os.readlink(f"{dir_path}/{name}")
+        for dir_path, _, names in os.walk(tmp_path)
+        for name in names
+    }
+    assert links == {
+        ".zshrc": f"{ROOT}/dotfiles/.zshrc",
+        ".gitconfig": f"{ROOT}/dotfiles/git/config",
+        ".config/git/ignore": f"{ROOT}/dotfiles/git/global-ignore",
+        ".config/git/attributes": f"{ROOT}/dotfiles/git/global-attributes",
+        ".config/rio/config.toml": f"{ROOT}/dotfiles/rio/config.toml",
+        ".config/zed/settings.json": f"{ROOT}/dotfiles/zed/settings.json",
+        ".config/codebook/codebook.toml": f"{ROOT}/dotfiles/codebook/codebook.toml",
+    }
+    assert all(os.path.isfile(target) for target in links.values())
+    with open(f"{tmp_path}/.config/zed/settings.json", encoding="utf-8") as settings_file:
+        python = json.load(settings_file)["languages"]["Python"]
+    # a user list replaces Zed's default instead of merging, and "..." would add every other
+    # Python server (pyright, pylsp, pyrefly), so codebook must be listed explicitly
+    assert python["language_servers"] == ["ty", "ruff", "codebook"]
+    with open(f"{tmp_path}/.config/codebook/codebook.toml", "rb") as codebook_file:
+        assert "Grüneisen" in tomllib.load(codebook_file)["words"]
+
+
 def test_rio_config() -> None:
     """Rio starts in an absolute ~/dev and maps the Command/Option line-editing keys."""
     with open(f"{ROOT}/dotfiles/rio/config.toml", "rb") as toml_file:
@@ -226,7 +257,7 @@ def test_set_file_associations(shell: str) -> None:
     """Pairs set the live default handler; an odd argument count fails loudly."""
     source = f"source {ROOT}/setup/3-config.sh && set_file_associations"
     # Re-assert the handler setup already configures, so the test changes no real state.
-    pair = "net.daringfireball.markdown com.microsoft.VSCode"
+    pair = "net.daringfireball.markdown dev.zed.Zed"
     subprocess.run([shell, "-c", f"{source} {pair}"], check=True)
     read_handler = (
         "ObjC.castRefToObject($.LSCopyDefaultRoleHandlerForContentType("
@@ -236,7 +267,7 @@ def test_set_file_associations(shell: str) -> None:
     handler = subprocess.run(
         ["/usr/bin/osascript", *js_args], capture_output=True, text=True, check=True
     ).stdout.strip()
-    assert handler.lower() == "com.microsoft.vscode"
+    assert handler.lower() == "dev.zed.zed"
 
     odd = subprocess.run(
         [shell, "-c", f"{source} public.html"], capture_output=True, text=True, check=False

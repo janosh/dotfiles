@@ -1862,7 +1862,7 @@ var stored_hotkey: Hotkey {
 }
 
 var editor_id: String {  // bundle identifier of the app Cmd+E opens results in
-  get { settings.string(forKey: "editor") ?? "com.microsoft.VSCode" }
+  get { settings.string(forKey: "editor") ?? "dev.zed.Zed" }
   set { settings.set(newValue, forKey: "editor") }
 }
 
@@ -2688,7 +2688,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
     }
   }
 
-  // In the editor from Settings (folders open as a workspace window in VS Code and the like). Going
+  // In the editor from Settings (folders open as a project in Zed, a workspace in VS Code). Going
   // through LaunchServices brings it forward although Seek is not the active app.
   @objc func open_in_editor() {
     guard let editor = NSWorkspace.shared.urlForApplication(withBundleIdentifier: editor_id) else {

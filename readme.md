@@ -17,10 +17,10 @@ It clones into `~/dev/dotfiles` (or updates the clone), then installs Homebrew a
 ```text
 .
 ├── setup/        # bootstrap: numbered scripts define functions, main.sh runs them in order
-├── dotfiles/     # .zshrc, .bashrc + shared aliases, git config, Rio terminal, cspell dict, text replacements
+├── dotfiles/     # .zshrc, .bashrc + shared aliases, git config, Rio terminal, Zed editor, Codebook spelling dictionary, text replacements
 ├── agents/       # AGENTS.md (global agent rules, linked to ~/dev/AGENTS.md) and skills for Claude Code and Codex
 ├── apps/seek/    # Seek: Cmd+Space fuzzy finder for every file on the Mac, plus content search, contacts and a calculator
-├── scripts/      # video compression (HEVC, keeps all metadata), screenshot compression, Mylio photo renaming, git line stats, Typst hooks
+├── scripts/      # video compression (HEVC, keeps all metadata), screenshot compression, git line stats, Typst hooks
 └── tests/        # pytest suite for shell config, Seek and scripts, run by prek in CI
 ```
 
