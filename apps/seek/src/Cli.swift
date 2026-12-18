@@ -5,6 +5,10 @@ func fail(_ message: String, status: Int32 = 1) -> Never {
   exit(status)
 }
 
+func or_fail<T>(_ failure: String, status: Int32 = 1, _ work: () throws -> T) -> T {
+  do { return try work() } catch { fail("\(failure): \(error)", status: status) }
+}
+
 func flag_value(_ args: [String], _ flag: String) -> String? {
   guard let idx = args.firstIndex(of: flag), idx + 1 < args.count else { return nil }
   return args[idx + 1]
@@ -20,10 +24,10 @@ func run_build_cli(_ args: [String]) -> Never {
     fail("--build-index needs a path list and an output file", status: 2)
   }
   let usage = (try? load_usage(flag_value(args, "--usage") ?? default_usage_path)) ?? [:]
-  do {
-    try PathIndex.open(args[flag + 1], opened: Array(usage.keys)).save(to: args[flag + 2])
-  } catch {
-    fail("cannot build \(args[flag + 2]): \(error)")
+  or_fail("cannot build \(args[flag + 2])") {
+    let index = try PathIndex.open(args[flag + 1], opened: Array(usage.keys))
+    index.fill_stats()
+    try index.save(to: args[flag + 2])
   }
   exit(0)
 }
@@ -42,37 +46,31 @@ func run_cli(_ args: [String]) -> Never {
   }
   if let words = content_words(query) {
     if words.isEmpty { exit(0) }  // a bare "?" lists nothing yet, as in the panel
-    do {
-      let found = try collect_content_paths(try launch_content_search(words), limit: limit)
-      let snippets = args.contains("--snippets")
-      for idx in 0..<found.count {
-        let snippet = snippets ? "\t" + (content_snippet(found.path(idx), words: words) ?? "") : ""
-        print(found.path(idx) + (found.is_dir(idx) ? "/" : "") + snippet)
-      }
-    } catch {
-      fail("content search failed: \(error)")
+    let found = or_fail("content search failed") {
+      try collect_content_paths(try launch_content_search(words), limit: limit)
+    }
+    for idx in 0..<found.count {
+      let snippet = args.contains("--snippets") ? "\t" + (content_snippet(found.path(idx), words: words) ?? "") : ""
+      print(found.path(idx) + (found.is_dir(idx) ? "/" : "") + snippet)
     }
     exit(0)
   }
   var usage: [String: Usage] = [:]  // the CLI only reads a usage store when given one
   if let usage_path = value("--usage") {
-    do {
+    usage = or_fail("cannot read usage \(usage_path)") {
       guard FileManager.default.fileExists(atPath: usage_path) else { throw CocoaError(.fileNoSuchFile) }
-      usage = try load_usage(usage_path)
-    } catch {
-      fail("cannot read usage \(usage_path): \(error)")
+      return try load_usage(usage_path)
     }
   }
-  var index: PathIndex
-  do {
-    index = try PathIndex.open(index_path, opened: Array(usage.keys))
-  } catch {
-    fail("cannot read index \(index_path): \(error)")
+  var index = or_fail("cannot read index \(index_path)") {
+    try PathIndex.open(index_path, opened: Array(usage.keys))
   }
   // the Settings excludes and drives come from flags, not the app
   let excludes = flag_values(args, "--exclude"), drives = Set(flag_values(args, "--drive"))
   // as the watcher would report them
-  let changes = LiveChanges(paths: Set(flag_values(args, "--changed")), rescans: Set(flag_values(args, "--rescan")))
+  let changes = LiveChanges(
+    paths: Set(flag_values(args, "--changed")), rescans: Set(flag_values(args, "--rescan")),
+    touched: Set(flag_values(args, "--touched")))
   if !changes.is_empty {
     let filter = WatchFilter(excludes, drives: drives, index: index, opened: Set(usage.keys))
     guard let patched = live_patch(index, changes, filter) else { fail("the changes need a reindex", status: 3) }
@@ -95,13 +93,8 @@ func run_cli(_ args: [String]) -> Never {
       if wanted, let folder {
         let started = FolderScan(root: folder)
         FileHandle.standardError.write(Data("scanning \(folder)\n".utf8))
-        do {
-          (started.paths, started.outcome) = collect_folder_scan(
-            try launch_folder_scan(folder, exclude_lines: excludes)
-          ) { _ in }
-        } catch {
-          fail("cannot scan \(folder): \(error)")
-        }
+        let process = or_fail("cannot scan \(folder)") { try launch_folder_scan(folder, exclude_lines: excludes) }
+        (started.paths, started.outcome) = collect_folder_scan(process) { _ in }
         for note in started.outcome?.notes ?? [] { FileHandle.standardError.write(Data("\(note)\n".utf8)) }
         scan = started
       }
@@ -140,14 +133,12 @@ func run_calc_cli(_ text: String) -> Never {
 
 func run_contact_cli(_ args: [String]) -> Never {
   guard let query = flag_value(args, "--contact"), let path = flag_value(args, "--contacts") else { exit(2) }
-  do {
-    let contacts = try JSONDecoder().decode([Contact].self, from: Data(contentsOf: URL(fileURLWithPath: path)))
-    guard let contact = match_contact(query, fold_contacts(contacts)) else { exit(1) }
-    print(([contact.name] + contact.detail).joined(separator: "\t"))
-    exit(0)
-  } catch {
-    fail("cannot read contacts: \(error)")
+  let contacts = or_fail("cannot read contacts") {
+    try JSONDecoder().decode([Contact].self, from: Data(contentsOf: URL(fileURLWithPath: path)))
   }
+  guard let contact = match_contact(query, fold_contacts(contacts)) else { exit(1) }
+  print(([contact.name] + contact.detail).joined(separator: "\t"))
+  exit(0)
 }
 
 // --setting <query> [--settings-dir <dir>]
@@ -168,9 +159,8 @@ func run_watch_cli(_ args: [String]) -> Never {
     "dropped": kFSEventStreamEventFlagKernelDropped,
   ]
   guard let event = events[flag_value(args, "--event") ?? "created"] else { fail("unknown --event", status: 2) }
-  var index: PathIndex?
-  if let path = flag_value(args, "--index") {
-    do { index = try PathIndex.open(path, opened: []) } catch { fail("cannot read index \(path): \(error)", status: 2) }
+  let index = flag_value(args, "--index").map { path in
+    or_fail("cannot read index \(path)", status: 2) { try PathIndex.open(path, opened: []) }
   }
   let with_value = ["--exclude", "--drive", "--index", "--event"]
   let paths = zip(args, args.dropFirst()).filter { !$1.hasPrefix("--") && !with_value.contains($0) }.map(\.1)
@@ -182,6 +172,7 @@ func run_watch_cli(_ args: [String]) -> Never {
     for root in changes.roots.sorted() { print("reindex", root) }
     for path in changes.rescans.sorted() { print("rescan", path) }
     for path in changes.paths.sorted() { print("patch", path) }
+    for path in changes.touched.sorted() { print("touch", path) }
   } else if args.contains("--contents") {
     for path in paths where filter.indexes_contents(path) { print(path) }
   } else {

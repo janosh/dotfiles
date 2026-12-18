@@ -6,6 +6,8 @@ set -euo pipefail
 
 src_dir=${0:A:h}
 app_path=/Applications/Seek.app
+executable=$app_path/Contents/MacOS/Seek
+cli=~/.local/bin/seek
 label=dev.janosh.seek
 agent_path=~/Library/LaunchAgents/$label.plist
 identity="Seek Local Signing"
@@ -19,15 +21,26 @@ set_spotlight_shortcut() {
 
 if [[ ${1:-} == --uninstall ]]; then
   launchctl bootout gui/$UID/$label 2>/dev/null || true
+  if [[ -L $cli && $(readlink "$cli") == "$executable" ]]; then
+    rm "$cli"
+  fi
   rm -rf $app_path $agent_path ~/.cache/seek
   set_spotlight_shortcut true
   echo "Seek uninstalled, Cmd+Space opens Spotlight again"
   exit 0
 fi
 
+if [[ -e $cli || -L $cli ]]; then
+  if [[ ! -L $cli || $(readlink "$cli") != "$executable" ]]; then
+    echo "Refusing to overwrite an unrelated $cli" >&2
+    exit 1
+  fi
+fi
+
 # macOS ties privacy grants (Documents, Downloads, Full Disk Access, ...) to the code signature.
 # Ad-hoc signatures change with every build, so each reinstall re-prompted. A self-signed
-# certificate, created once in the login keychain, keeps Seek's identity stable across builds.
+# certificate, created once in the login keychain, keeps Seek's identity stable for privacy grants.
+# The file-based Keychain can still require approval for a new build's code hash.
 if ! security find-certificate -c "$identity" >/dev/null 2>&1; then
   cert_dir=$(mktemp -d)
   /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 7300 -subj "/CN=$identity" \
@@ -46,7 +59,10 @@ cp "$src_dir"/Info.plist "$build_dir"/Seek.app/Contents/
 cp "$src_dir"/index.sh "$build_dir"/Seek.app/Contents/Resources/
 swift "$src_dir"/icon.swift "$build_dir"/Seek.iconset
 iconutil -c icns -o "$build_dir"/Seek.app/Contents/Resources/Seek.icns "$build_dir"/Seek.iconset
-codesign --force --sign "$identity" "$build_dir"/Seek.app
+codesign --force --options runtime --sign "$identity" "$build_dir"/Seek.app
+codesign --verify --strict "$build_dir"/Seek.app
+ln -s "$build_dir"/Seek.app/Contents/MacOS/Seek "$build_dir"/seek
+"$build_dir"/seek --init-config  # validate an existing private config or create one on first install
 
 # stop the running copy only once the new build succeeded
 launchctl bootout gui/$UID/$label 2>/dev/null || true  # not loaded on first install
@@ -54,6 +70,10 @@ while launchctl print gui/$UID/$label &>/dev/null; do sleep 0.1; done  # bootout
 mkdir -p ${app_path:h}
 rm -rf $app_path
 mv "$build_dir"/Seek.app "$app_path"
+mkdir -p ${cli:h}
+if [[ ! -L $cli ]]; then
+  ln -s "$executable" "$cli"
+fi
 
 cat > $agent_path <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -76,4 +96,4 @@ cat > $agent_path <<EOF
 EOF
 set_spotlight_shortcut false
 launchctl bootstrap gui/$UID $agent_path
-echo "Seek installed to $app_path, press Cmd+Space"
+echo "Seek installed to $app_path and $cli. Press Cmd+Space or run seek --help."

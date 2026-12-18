@@ -14,43 +14,27 @@ let calc_ops: [Character: String] = [
   "+": "+", "-": "-", "−": "-", "*": "*", "×": "*", "/": "/", "÷": "/", "%": "%", "^": "^", "(": "(", ")": ")",
 ]
 
+let calc_number = #/[0-9.]+([eE][+-]?[0-9]+)?/#  // compiled once: a literal in the loop is again for every token
+
 func calc_tokens(_ text: String) -> [CalcToken]? {
-  let chars = Array(text)
-  let is_digit = { (char: Character) in char.isASCII && char.isNumber }
-  var tokens: [CalcToken] = []
-  var pos = 0
-  while pos < chars.count {
-    let char = chars[pos]
-    if char.isWhitespace {
-      pos += 1
-    } else if is_digit(char) || char == "." {
-      if char == "0" && pos + 1 < chars.count && is_digit(chars[pos + 1]) { return nil }
-      var end = pos
-      while end < chars.count && (is_digit(chars[end]) || chars[end] == ".") { end += 1 }
-      if end < chars.count && (chars[end] == "e" || chars[end] == "E") {  // exponent, only if digits follow
-        var exp_end = end + 1
-        if exp_end < chars.count && (chars[exp_end] == "+" || chars[exp_end] == "-") { exp_end += 1 }
-        if exp_end < chars.count && is_digit(chars[exp_end]) {
-          while exp_end < chars.count && is_digit(chars[exp_end]) { exp_end += 1 }
-          end = exp_end
-        }
-      }
-      guard let value = Double(String(chars[pos..<end])) else { return nil }  // "1.2.3"
+  var tokens: [CalcToken] = [], rest = text[...]
+  while let char = rest.first {
+    if let number = rest.prefixMatch(of: calc_number)?.output.0 {
+      let has_leading_zero = number.first == "0" && number.dropFirst().first?.isNumber == true
+      guard !has_leading_zero, let value = Double(number) else { return nil }  // "1.2.3"
       tokens.append(.number(value))
-      pos = end
+      rest = rest[number.endIndex...]
     } else if char.isLetter {
-      var end = pos
-      while end < chars.count && chars[end].isLetter { end += 1 }
-      tokens.append(.name(String(chars[pos..<end]).lowercased()))
-      pos = end
-    } else if char == "*" && pos + 1 < chars.count && chars[pos + 1] == "*" {
+      let name = rest.prefix(while: \.isLetter)
+      tokens.append(.name(name.lowercased()))
+      rest = rest[name.endIndex...]
+    } else if rest.hasPrefix("**") {
       tokens.append(.op("^"))
-      pos += 2
-    } else if let op = calc_ops[char] {
-      tokens.append(.op(op))
-      pos += 1
+      rest = rest.dropFirst(2)
     } else {
-      return nil
+      guard let op = calc_ops[char] ?? (char.isWhitespace ? "" : nil) else { return nil }
+      if !op.isEmpty { tokens.append(.op(op)) }
+      rest = rest.dropFirst()
     }
   }
   return tokens
@@ -141,79 +125,38 @@ func evaluate_expression(_ text: String, forced: Bool) -> Double? {
 
 // Unit names, matched exactly first (so Mb is megabits, B bytes) and then lowercased (mb, kb: bytes).
 let unit_aliases: [String: Dimension] = {
-  var table: [String: Dimension] = [:]
-  func add(_ unit: Dimension, _ names: String...) { for name in names { table[name] = unit } }
-  add(UnitLength.nanometers, "nm")
-  add(UnitLength.micrometers, "um", "µm", "μm")
-  add(UnitLength.millimeters, "mm")
-  add(UnitLength.centimeters, "cm")
-  add(UnitLength.meters, "m", "meter", "meters", "metre", "metres")
-  add(UnitLength.kilometers, "km", "kilometer", "kilometers")
-  add(UnitLength.inches, "in", "inch", "inches")
-  add(UnitLength.feet, "ft", "foot", "feet")
-  add(UnitLength.yards, "yd", "yard", "yards")
-  add(UnitLength.miles, "mi", "mile", "miles")
-  add(UnitLength.nauticalMiles, "nmi")
-  add(UnitLength.lightyears, "ly")
-  add(UnitMass.milligrams, "mg")
-  add(UnitMass.grams, "g", "gram", "grams")
-  add(UnitMass.kilograms, "kg", "kilo", "kilos")
-  add(UnitMass.metricTons, "t", "tonne", "tonnes")
-  add(UnitMass.ounces, "oz", "ounce", "ounces")
-  add(UnitMass.pounds, "lb", "lbs", "pound", "pounds")
-  add(UnitMass.stones, "st", "stone")
-  add(UnitVolume.milliliters, "ml")
-  add(UnitVolume.centiliters, "cl")
-  add(UnitVolume.deciliters, "dl")
-  add(UnitVolume.liters, "l", "liter", "liters", "litre", "litres")
-  add(UnitVolume.cubicMeters, "m³")
-  add(UnitVolume.teaspoons, "tsp")
-  add(UnitVolume.tablespoons, "tbsp")
-  add(UnitVolume.fluidOunces, "floz")
-  add(UnitVolume.cups, "cup", "cups")
-  add(UnitVolume.pints, "pt", "pint", "pints")
-  add(UnitVolume.quarts, "qt", "quart", "quarts")
-  add(UnitVolume.gallons, "gal", "gallon", "gallons")
-  add(UnitArea.squareMeters, "m²")
-  add(UnitArea.squareKilometers, "km²")
-  add(UnitArea.squareFeet, "ft²")
-  add(UnitArea.acres, "acre", "acres")
-  add(UnitArea.hectares, "ha")
-  add(UnitTemperature.celsius, "c", "°c", "celsius")
-  add(UnitTemperature.fahrenheit, "f", "°f", "fahrenheit")
-  add(UnitTemperature.kelvin, "k", "kelvin")
-  add(UnitDuration.milliseconds, "ms")
-  add(UnitDuration.seconds, "s", "sec", "secs", "second", "seconds")
-  add(UnitDuration.minutes, "min", "mins", "minute", "minutes")
-  add(UnitDuration.hours, "h", "hr", "hrs", "hour", "hours")
-  add(UnitSpeed.kilometersPerHour, "kph", "kmh")
-  add(UnitSpeed.milesPerHour, "mph")
-  add(UnitSpeed.knots, "kn", "knot", "knots")
-  add(UnitEnergy.joules, "j", "joule", "joules")
-  add(UnitEnergy.kilojoules, "kj")
-  add(UnitEnergy.calories, "cal")
-  add(UnitEnergy.kilocalories, "kcal")
-  add(UnitEnergy.kilowattHours, "kwh")
-  add(UnitPressure.kilopascals, "kpa")
-  add(UnitPressure.bars, "bar")
-  add(UnitPressure.poundsForcePerSquareInch, "psi")
-  add(UnitAngle.degrees, "deg", "°")
-  add(UnitAngle.radians, "rad")
-  add(UnitInformationStorage.bits, "bit", "bits")
-  add(UnitInformationStorage.bytes, "b", "byte", "bytes")
-  add(UnitInformationStorage.kilobytes, "kb")
-  add(UnitInformationStorage.megabytes, "mb")
-  add(UnitInformationStorage.gigabytes, "gb")
-  add(UnitInformationStorage.terabytes, "tb")
-  add(UnitInformationStorage.kibibytes, "kib")
-  add(UnitInformationStorage.mebibytes, "mib")
-  add(UnitInformationStorage.gibibytes, "gib")
-  add(UnitInformationStorage.tebibytes, "tib")
-  add(UnitInformationStorage.kilobits, "Kb")
-  add(UnitInformationStorage.megabits, "Mb")
-  add(UnitInformationStorage.gigabits, "Gb")
-  add(UnitInformationStorage.terabits, "Tb")
-  return table
+  let units: [(Dimension, String)] = [
+    (UnitLength.nanometers, "nm"), (UnitLength.micrometers, "um µm μm"), (UnitLength.millimeters, "mm"),
+    (UnitLength.centimeters, "cm"), (UnitLength.meters, "m meter meters metre metres"),
+    (UnitLength.kilometers, "km kilometer kilometers"), (UnitLength.inches, "in inch inches"),
+    (UnitLength.feet, "ft foot feet"), (UnitLength.yards, "yd yard yards"), (UnitLength.miles, "mi mile miles"),
+    (UnitLength.nauticalMiles, "nmi"), (UnitLength.lightyears, "ly"), (UnitMass.milligrams, "mg"),
+    (UnitMass.grams, "g gram grams"), (UnitMass.kilograms, "kg kilo kilos"), (UnitMass.metricTons, "t tonne tonnes"),
+    (UnitMass.ounces, "oz ounce ounces"), (UnitMass.pounds, "lb lbs pound pounds"), (UnitMass.stones, "st stone"),
+    (UnitVolume.milliliters, "ml"), (UnitVolume.centiliters, "cl"), (UnitVolume.deciliters, "dl"),
+    (UnitVolume.liters, "l liter liters litre litres"), (UnitVolume.cubicMeters, "m³"), (UnitVolume.teaspoons, "tsp"),
+    (UnitVolume.tablespoons, "tbsp"), (UnitVolume.fluidOunces, "floz"), (UnitVolume.cups, "cup cups"),
+    (UnitVolume.pints, "pt pint pints"), (UnitVolume.quarts, "qt quart quarts"),
+    (UnitVolume.gallons, "gal gallon gallons"), (UnitArea.squareMeters, "m²"), (UnitArea.squareKilometers, "km²"),
+    (UnitArea.squareFeet, "ft²"), (UnitArea.acres, "acre acres"), (UnitArea.hectares, "ha"),
+    (UnitTemperature.celsius, "c °c celsius"), (UnitTemperature.fahrenheit, "f °f fahrenheit"),
+    (UnitTemperature.kelvin, "k kelvin"), (UnitDuration.milliseconds, "ms"),
+    (UnitDuration.seconds, "s sec secs second seconds"), (UnitDuration.minutes, "min mins minute minutes"),
+    (UnitDuration.hours, "h hr hrs hour hours"), (UnitSpeed.kilometersPerHour, "kph kmh"),
+    (UnitSpeed.milesPerHour, "mph"), (UnitSpeed.knots, "kn knot knots"), (UnitEnergy.joules, "j joule joules"),
+    (UnitEnergy.kilojoules, "kj"), (UnitEnergy.calories, "cal"), (UnitEnergy.kilocalories, "kcal"),
+    (UnitEnergy.kilowattHours, "kwh"), (UnitPressure.kilopascals, "kpa"), (UnitPressure.bars, "bar"),
+    (UnitPressure.poundsForcePerSquareInch, "psi"), (UnitAngle.degrees, "deg °"), (UnitAngle.radians, "rad"),
+    (UnitInformationStorage.bits, "bit bits"), (UnitInformationStorage.bytes, "b byte bytes"),
+    (UnitInformationStorage.kilobytes, "kb"), (UnitInformationStorage.megabytes, "mb"),
+    (UnitInformationStorage.gigabytes, "gb"), (UnitInformationStorage.terabytes, "tb"),
+    (UnitInformationStorage.kibibytes, "kib"), (UnitInformationStorage.mebibytes, "mib"),
+    (UnitInformationStorage.gibibytes, "gib"), (UnitInformationStorage.tebibytes, "tib"),
+    (UnitInformationStorage.kilobits, "Kb"), (UnitInformationStorage.megabits, "Mb"),
+    (UnitInformationStorage.gigabits, "Gb"), (UnitInformationStorage.terabits, "Tb"),
+  ]
+  return Dictionary(
+    uniqueKeysWithValues: units.flatMap { unit, names in names.split(separator: " ").map { (String($0), unit) } })
 }()
 
 func lookup_unit(_ name: String) -> Dimension? { unit_aliases[name] ?? unit_aliases[name.lowercased()] }
@@ -385,7 +328,7 @@ func match_setting(_ query: String, _ topics: [SettingsTopic]) -> (topic: Settin
   return (best, best.title_words.joined() == joined)
 }
 
-// The row among the results that is no file: a calculation, contact or System Settings topic.
+// The row among the results that is no file: a calculation, contact, System Settings topic or SSH/OTP command.
 struct Answer {
   let title: String
   let subtitle: String
@@ -394,6 +337,7 @@ struct Answer {
   let symbol: String
   var contact_id: String?  // whose photo replaces the symbol
   let outranks_files: Bool  // a calculation or a setting typed in full; others come below the best file
+  var auth: AuthCommand?
 }
 
 func circle_image(_ image: NSImage, size: CGFloat) -> NSImage {

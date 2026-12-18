@@ -7,6 +7,7 @@ import plistlib
 import random
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -22,18 +23,18 @@ pytestmark = pytest.mark.skipif(
     sys.platform != "darwin" or not shutil.which("swiftc"), reason="Seek needs macOS + swiftc"
 )
 
-INDEX_PATHS = [
-    "/Applications/1Launcher.app/",
-    "/Users/me/.config/1Launcher/",
-    "/Users/me/Library/Application Support/1Launcher/",
+FIND, PACKAGE = (
     "/Users/me/dev/toolkits/apps/find/Find.swift",
     "/Users/me/dev/other/Package.swift",
-    "/Users/me/dev/wiki/src/assets/pages/wiki-banner.svg",
-    "/Users/me/Documents/Misc/2026 - Test - Examples.pdf",
-    "/Users/me/Documents/notes/examples-old.txt",
-    "/Users/me/dev/wiki/",
-    "/Users/me/dev/wiki/package.json",
-    "/Users/me/Documents/Über/plan.txt",
+)
+WIKI, WIKI_JSON = "/Users/me/dev/wiki/", "/Users/me/dev/wiki/package.json"
+BANNER = "/Users/me/dev/wiki/src/assets/pages/wiki-banner.svg"
+EXAMPLES = "/Users/me/Documents/Misc/2026 - Test - Examples.pdf"
+OLD, PLAN = "/Users/me/Documents/notes/examples-old.txt", "/Users/me/Documents/Über/plan.txt"
+LAUNCHER, LAUNCHER_CONFIG = "/Applications/1Launcher.app/", "/Users/me/.config/1Launcher/"
+INDEX_PATHS = [
+    *(LAUNCHER, LAUNCHER_CONFIG, "/Users/me/Library/Application Support/1Launcher/"),
+    *(FIND, PACKAGE, BANNER, EXAMPLES, OLD, WIKI, WIKI_JSON, PLAN),
 ]
 
 
@@ -41,11 +42,15 @@ INDEX_PATHS = [
 def seek(tmp_path_factory: pytest.TempPathFactory) -> tuple[str, str]:
     """Compile the Seek CLI once and write a small index file."""
     tmp_dir = tmp_path_factory.mktemp("seek")
-    binary = f"{tmp_dir}/Seek"
-    command = ["swiftc", "-O", "-wmo", "-swift-version", "5", "-o", binary]
-    subprocess.run([*command, *glob.glob(f"{ROOT}/apps/seek/src/*.swift")], check=True)
-    # folder scans look for index.sh beside the binary
-    shutil.copy(f"{ROOT}/apps/seek/index.sh", tmp_dir)
+    contents = tmp_dir / "Seek.app" / "Contents"
+    (contents / "MacOS").mkdir(parents=True)
+    (contents / "Resources").mkdir()
+    binary = f"{contents}/MacOS/Seek"
+    command = ["swiftc", "-O", "-wmo", "-swift-version", "5", "-DSEEK_TESTS", "-o", binary]
+    sources = [*glob.glob(f"{ROOT}/apps/seek/src/*.swift"), f"{ROOT}/tests/seek_ui.swift"]
+    subprocess.run([*command, *sources], check=True)
+    shutil.copy(f"{ROOT}/apps/seek/Info.plist", contents)
+    shutil.copy(f"{ROOT}/apps/seek/index.sh", contents / "Resources")
     return binary, write_index(tmp_dir, INDEX_PATHS)
 
 
@@ -73,6 +78,120 @@ def write_index(tmp_path: Path, paths: list[str]) -> str:
     return index_path
 
 
+def test_authentication(tmp_path: Path) -> None:
+    """Run Swift auth checks with public OTP vectors and disposable certificates."""
+    executable = f"{tmp_path}/auth-tests"
+    sources = (
+        "Authenticator",
+        "Brave",
+        "SSHClient",
+        "SeekConfig",
+        "SSHCertificate",
+        "SSHAskpass",
+        "SSHProfile",
+    )
+    subprocess.run(
+        [
+            "swiftc",
+            "-swift-version",
+            "5",
+            "-parse-as-library",
+            *(f"{ROOT}/apps/seek/src/{name}.swift" for name in sources),
+            f"{ROOT}/tests/seek_auth.swift",
+            "-o",
+            executable,
+        ],
+        check=True,
+    )
+    subprocess.run([executable, str(tmp_path)], check=True, timeout=30)
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ("ssh", "../unknown"),
+        ("ssh", "renew", "invalid alias"),
+        ("ssh", "verify", "-other"),
+        ("ssh", "missing", "--help"),
+        ("otp", "fill", "01", "login.example.org"),
+        ("otp", "fill", "1", "example.org:8080"),
+        ("otp", "fill", "1", "login.example.org", "--calc", "2+2"),
+        ("otp", "show", "1"),
+    ],
+)
+def test_auth_cli_rejects_bad_requests(
+    seek: tuple[str, str], arguments: tuple[str, ...], tmp_path: Path
+) -> None:
+    """Invalid auth requests cannot reach 1Password or another CLI handler."""
+    env = {**os.environ, "CFFIXED_USER_HOME": str(tmp_path)}
+    run(seek, "--init-config", env=env, check=True)
+    result = run(seek, *arguments, env=env)
+    assert result.returncode == 2
+    assert not result.stdout
+    assert "seek ssh status" in result.stderr
+
+
+def test_ssh_profiles(seek: tuple[str, str], tmp_path: Path) -> None:
+    """Read live private configuration through the CLI symlink, including after replacement."""
+    cli = tmp_path / "seek"
+    cli.symlink_to(seek[0])
+    custom = str(cli), seek[1]
+    env = {**os.environ, "CFFIXED_USER_HOME": str(tmp_path)}
+    run(custom, "--init-config", env=env, check=True)
+    path = tmp_path / ".config" / "seek" / "config.json"
+    assert path.stat().st_mode & 0o777 == 0o600
+    initial = json.loads(path.read_text())
+    assert initial["ssh"] == []
+    assert run(custom, "ssh", "status", "--json", env=env, check=True).stdout == "{}\n"
+    profile = {
+        "name": "new-lab",
+        "login": "Vault login",
+        "issuer": "Research",
+        "domain": "example.org",
+        "access": {"master": {"port": 22, "hosts": ["gpu-1"]}},
+    }
+    path.write_text(json.dumps({**initial, "ssh": [profile]}))
+    run(custom, "--init-config", env=env, check=True)
+    help_text = run(custom, "ssh", "--help", env=env, check=True).stdout
+    assert "new-lab (SSH masters) — gpu-1" in help_text
+    assert "Vault login" not in help_text
+    for args in [("renew", "new-lab"), ("verify", "gpu-1"), ("unknown",)]:
+        assert run(custom, "ssh", *args, env=env).returncode == 2
+    changed = tmp_path / "changed"
+    changed.write_text(json.dumps({**initial, "ssh": [profile, profile]}))
+    changed.chmod(0o600)
+    changed.replace(path)
+    assert "conflicting SSH profile" in run(custom, "ssh", "--help", env=env).stderr
+    path.write_text("invalid")
+    assert run(custom, "ssh", "status", "--json", env=env).returncode == 1
+    assert "seek otp list" in run(custom, "otp", "--help", env=env, check=True).stdout
+    assert run(custom, "--init-config", env=env).returncode != 0
+    assert path.read_text() == "invalid"
+
+
+def test_ssh_askpass(seek: tuple[str, str]) -> None:
+    """Round-trip a dummy OpenSSH prompt over a private socket without a terminal."""
+    prompt = "user@fixture.invalid's password: "
+    answer = b" dummy password "
+    parent, child = socket.socketpair()
+    with (
+        parent,
+        child,
+        subprocess.Popen(
+            [seek[0], prompt],
+            stdin=child.fileno(),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env={"SEEK_SSH_ASKPASS": "1"},
+        ) as process,
+    ):
+        parent.settimeout(5)
+        parent.sendall(len(answer).to_bytes(2) + answer)
+        assert process.communicate(timeout=5) == (answer, b"")
+        assert process.returncode == 0
+        assert parent.recv(2 + len(prompt)) == len(prompt).to_bytes(2) + prompt.encode()
+
+
 def nfd(text: str) -> str:
     """Decompose text to NFD, as HFS+ and some tools store names."""
     return unicodedata.normalize("NFD", text)
@@ -81,13 +200,13 @@ def nfd(text: str) -> str:
 @pytest.mark.parametrize(
     ("text", "expected_first"),
     [
-        ("find.swift", "/Users/me/dev/toolkits/apps/find/Find.swift"),
-        ("1launcher", "/Applications/1Launcher.app/"),  # apps beat hidden/Library config
-        ("wiki banner", "/Users/me/dev/wiki/src/assets/pages/wiki-banner.svg"),
-        ("TEST EXAMPLES", "/Users/me/Documents/Misc/2026 - Test - Examples.pdf"),
-        ("wiki", "/Users/me/dev/wiki/"),  # exact name beats deeper matches
-        ("wibnr", "/Users/me/dev/wiki/src/assets/pages/wiki-banner.svg"),  # fuzzy subsequence
-        ("wiki\tbanner\n", "/Users/me/dev/wiki/src/assets/pages/wiki-banner.svg"),  # pasted
+        ("find.swift", FIND),
+        ("1launcher", LAUNCHER),  # apps beat hidden/Library config
+        ("wiki banner", BANNER),
+        ("TEST EXAMPLES", EXAMPLES),
+        ("wiki", WIKI),  # exact name beats deeper matches
+        ("wibnr", BANNER),  # fuzzy subsequence
+        ("wiki\tbanner\n", BANNER),  # pasted
     ],
 )
 def test_top_result(seek: tuple[str, str], text: str, expected_first: str) -> None:
@@ -274,16 +393,37 @@ def test_top_k_matches_full_ranking(seek: tuple[str, str], big_index: str, text:
     assert top5 == query(seek, text, "--limit", "100000", index_path=big_index)[:5]
 
 
-@pytest.mark.parametrize("limit", ["0", "-1", "abc"])
-def test_rejects_bad_limit(seek: tuple[str, str], limit: str) -> None:
-    """Non-positive or non-numeric --limit fails with a usage error instead of crashing."""
-    assert run(seek, "--query", "a", "--index", seek[1], "--limit", limit).returncode == 2
+@pytest.mark.parametrize(
+    ("args", "status", "message"),
+    [
+        *[
+            (f"--query a --limit {limit}", 2, "--limit must be")
+            for limit in ("0", "-1", "abc")
+        ],
+        ("--query", 2, "usage: --query"),
+        ("--query a --index /missing", 1, "cannot read index /missing"),
+        ("--query a --usage /missing", 1, "cannot read usage /missing"),
+        ("--build-index only-one", 2, "--build-index needs"),
+        ("--build-index /missing /missing/out", 1, "cannot build /missing/out"),
+        ("--contact ada --contacts /missing", 1, "cannot read contacts"),
+        ("--watch --event unknown /x", 2, "unknown --event"),
+        ("--watch --index /missing /x", 2, "cannot read index /missing"),
+    ],
+)
+def test_rejects_bad_flags(
+    seek: tuple[str, str], tmp_path: Path, args: str, status: int, message: str
+) -> None:
+    """Bad flags and unreadable files fail with a message instead of crashing."""
+    home = {"CFFIXED_USER_HOME": str(tmp_path)}  # away from the real index and usage
+    result = run(seek, *args.split(), env={**os.environ, **home})
+    assert (result.returncode, result.stdout) == (status, "")
+    assert message in result.stderr
 
 
 def test_ui_check_help_and_tab(seek: tuple[str, str]) -> None:
     """Help fits; the best match is on top; Tab moves between folders; Settings stores."""
-    result = run(seek, "--ui-check")
-    home = os.path.expanduser("~")
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="seekui") as home:
+        result = run(seek, "--ui-check", env={**os.environ, "CFFIXED_USER_HOME": home})
     # Tab on ~/b c with '.pdf b -old -"x y' typed keeps the filters (closing the quote), not
     # the word that found it
     queries = ["in:~/b\\ c/", "in:~/", f"in:{os.path.dirname(home)}/", "in:/", "in:/"]
@@ -310,7 +450,7 @@ def test_ui_check_help_and_tab(seek: tuple[str, str]) -> None:
     expected += (
         "~/Movies/|*.photoslibrary|~/Pictures|/data\n"  # picked folders appended, ~ for home
     )
-    expected += "reindex queued: true\n"  # not run, as it would replace the user's index
+    expected += "reindex queued: true\n"
     # the Rescan button rests during a scan and asks for one when clicked
     expected += "Scanning… false\n2 paths true\nrescan queued: true\n"
     assert (result.returncode, result.stdout, result.stderr) == (0, expected, "")
@@ -382,7 +522,7 @@ def query_sequence(
 
 
 @pytest.fixture(scope="module")
-def aged_index(tmp_path_factory: pytest.TempPathFactory) -> str:
+def aged_index(seek: tuple[str, str], tmp_path_factory: pytest.TempPathFactory) -> str:
     """Files new (5 h), week (5 d), big (30 d, 1200 bytes) and a 1-day-old folder in t/."""
     tmp_path = tmp_path_factory.mktemp("aged")
     now = time.time()
@@ -396,37 +536,20 @@ def aged_index(tmp_path_factory: pytest.TempPathFactory) -> str:
                 file.write("x" * (1200 if name == "big" else 10))
         os.utime(path, (now - days * 86400, now - days * 86400))
     # folders end in / as fd writes them
-    return write_index(
-        tmp_path, [f"{tmp_path}/t/{name}" for name in ("new", "dir/", "week", "big")]
-    )
+    names = ("new", "dir/", "week", "big")
+    index_path = write_index(tmp_path, [f"{tmp_path}/t/{name}" for name in names])
+    run(seek, "--build-index", index_path, f"{index_path}.bin", check=True)
+    return index_path
 
 
 @pytest.mark.parametrize(
-    ("index_name", "texts"),
+    ("index_name", "texts"),  # queries separated by "|"
     [
-        (
-            "big",
-            [
-                "r",
-                "re",
-                "rep",
-                "re",
-                "rep no",
-                "rep n",
-                "rep",
-                "r",
-                "",
-                "se",
-                "SE",
-                "se1",
-                "s",
-                "se12",
-            ],
-        ),
-        ("big", ["t1", "t1 a", "t1", "t12", "t1 a x", "a x", "x"]),
-        ("unicode", ["b", "bä", "b", "bär", "BÄR", nfd("bär"), "ü", "üb", "u", "ub"]),
+        ("big", "r|re|rep|re|rep no|rep n|rep|r||se|SE|se1|s|se12"),
+        ("big", "t1|t1 a|t1|t12|t1 a x|a x|x"),
+        ("unicode", f"b|bä|b|bär|BÄR|{nfd('bär')}|ü|üb|u|ub"),
         *[  # every keystroke of a typed query
-            ("small", [text[:end] for end in range(len(text) + 1)])
+            ("small", "|".join(text[:end] for end in range(len(text) + 1)))
             for text in (
                 *("wiki banner", "find.swift", "1Launcher", "texmp", "wiki  b"),
                 *("zzz", ".pdf", "wiki .json", "in:dev/wiki b", "in:/Users/me/dev/wiki p"),
@@ -437,37 +560,16 @@ def aged_index(tmp_path_factory: pytest.TempPathFactory) -> str:
         # filters tightening (narrows) and loosening (rescans)
         (
             "small",
-            [
-                *("in:dev", "in:dev/wiki", "in:dev", "in:dev/wiki", "in:dev/wiki .json"),
-                *("in:dev/wiki .json .svg", "in:/Users/me/dev/wiki", "in:/Users/me/dev"),
-                *(
-                    "wiki -banner",
-                    "wiki",
-                    "wiki -kind:code",
-                    "wiki -kind:code -in:pages",
-                    "wiki",
-                ),
-                *('"wiki-"', '"wiki"', '"wiki-"', "wiki", '"test" examples', "examples"),
-                *('"pa"', "pan"),  # fuzzy pan finds plan.txt, which has no "pa": rescans
-                *(
-                    "in:dev .svg",
-                    ".svg",
-                    "dir:",
-                    "dir: wiki",
-                    "wiki",
-                    "file: wiki",
-                    "dir: wiki",
-                ),
-            ],
+            "in:dev|in:dev/wiki|in:dev|in:dev/wiki|in:dev/wiki .json|in:dev/wiki .json .svg",
         ),
-        (
-            "aged",
-            [
-                *("mod:1w", "mod:1w <1k", "mod:2d <1k", "mod:2d", "mod:1w", ">1b", ">1kb"),
-                *(">1b", "<1k", "<5b", "<1k", "dir:", "dir: mod:2d", "mod:2d", "mod:12h"),
-                *("mod:1y", "mod:1y -week", "mod:1y -week -.x", "mod:1y"),  # dropping excludes
-            ],
-        ),
+        ("small", "in:/Users/me/dev/wiki|in:/Users/me/dev|in:dev .svg|.svg"),
+        ("small", "wiki -banner|wiki|wiki -kind:code|wiki -kind:code -in:pages|wiki"),
+        # fuzzy pan finds plan.txt, which has no "pa": rescans
+        ("small", 'wiki|"wiki-"|"wiki"|"wiki-"|wiki|"test" examples|examples|"pa"|pan'),
+        ("small", "dir:|dir: wiki|wiki|file: wiki|dir: wiki"),
+        ("aged", "mod:1w|mod:1w <1k|mod:2d <1k|mod:2d|mod:1w|>1b|>1kb|>1b|<1k|<5b|<1k"),
+        ("aged", "dir:|dir: mod:2d|mod:2d|mod:12h"),
+        ("aged", "mod:1y|mod:1y -week|mod:1y -week -.x|mod:1y"),  # dropping excludes
     ],
 )
 def test_narrowing_matches_fresh_search(
@@ -476,16 +578,17 @@ def test_narrowing_matches_fresh_search(
     unicode_index: str,
     aged_index: str,
     index_name: str,
-    texts: list[str],
+    texts: str,
 ) -> None:
     """Typing, backspacing and retyping through narrowing equals fresh searches."""
     index_path = {"big": big_index, "unicode": unicode_index, "aged": aged_index}.get(
         index_name, seek[1]
     )
-    fresh = query_sequence(seek, texts, index_path, "--limit", "10", "--fresh")
-    assert query_sequence(seek, texts, index_path, "--limit", "10") == fresh
+    typed = texts.split("|")
+    fresh = query_sequence(seek, typed, index_path, "--limit", "10", "--fresh")
+    assert query_sequence(seek, typed, index_path, "--limit", "10") == fresh
     # --fresh searches like a lone query (here the one after the most narrowing)
-    assert fresh[-1][1] == query(seek, texts[-1], "--limit", "10", index_path=index_path)
+    assert fresh[-1][1] == query(seek, typed[-1], "--limit", "10", index_path=index_path)
 
 
 @pytest.mark.parametrize(
@@ -516,166 +619,74 @@ def test_narrowing_matches_fresh_search(
         ("1 GiB in bytes", "1073741824 B"),
         ("5 in in cm", "12.7 cm"),  # inch unit before the "in" separator
         ("2*3kg to lb", "13.2277 lb"),
-        *[
-            (text, None)  # not a calculation, or invalid math: exit 1 without output
-            for text in (
-                "2026",
-                "-5",
-                "pi",
-                "",
-                "=",  # bare numbers and constants are not calculations
-                "2026 - Test",
-                "2026-01-15",
-                "1.2.3",
-                "v1.2",
-                "find.swift",
-                "100%",
-                "2e",  # file names and dates
-                "1/0",
-                "0/0",
-                "10 % 0",
-                "10^999",
-                "sqrt(-1)",
-                "ln(0)",  # no finite answer
-                "5 kg in m",
-                "notes in m",
-                "5 ft in",
-                "ft in m",
-                "5 parsecs in m",  # bad conversions
-                "(1+2",
-                "1+",
-                "sqrt 2",
-                "foo(2)",  # malformed
-            )
-        ],
     ],
 )
-def test_calc(seek: tuple[str, str], text: str, expected: str | None) -> None:
-    """Arithmetic and unit conversions print their answer; anything else prints nothing."""
+def test_calc(seek: tuple[str, str], text: str, expected: str) -> None:
+    """Arithmetic and unit conversions print their answer."""
     result = run(seek, "--calc", text)
-    assert (result.returncode, result.stdout) == (
-        (0, f"{expected}\n") if expected else (1, "")
-    )
+    assert (result.returncode, result.stdout) == (0, f"{expected}\n")
+
+
+@pytest.mark.parametrize(
+    "texts",
+    [
+        "2026|-5|pi||=",  # bare numbers and constants
+        "2026 - Test|2026-01-15|1.2.3|v1.2|find.swift|100%|2e|007+1",  # file names and dates
+        "1/0|0/0|10 % 0|10^999|sqrt(-1)|ln(0)",  # no finite answer
+        "5 kg in m|notes in m|5 ft in|ft in m|5 parsecs in m",  # bad conversions
+        "(1+2|1+|sqrt 2|foo(2)|2 & 3",  # malformed
+    ],
+)
+def test_calc_rejects(seek: tuple[str, str], texts: str) -> None:
+    """Anything that is no calculation, or has no answer, exits 1 without output."""
+    for text in texts.split("|"):
+        result = run(seek, "--calc", text)
+        assert (result.returncode, result.stdout) == (1, ""), text
 
 
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
-        (".pdf", ["/Users/me/Documents/Misc/2026 - Test - Examples.pdf"]),
-        (
-            ".SVG .json",
-            [
-                "/Users/me/dev/wiki/package.json",
-                "/Users/me/dev/wiki/src/assets/pages/wiki-banner.svg",
-            ],
-        ),
-        (".app", ["/Applications/1Launcher.app/"]),  # folders have extensions too
-        ("dir:wiki", ["/Users/me/dev/wiki/"]),
-        (
-            "file: wiki",
-            [
-                "/Users/me/dev/wiki/src/assets/pages/wiki-banner.svg",
-                "/Users/me/dev/wiki/package.json",
-            ],
-        ),
-        (
-            "in:/users/me/Doc examples",
-            [
-                "/Users/me/Documents/notes/examples-old.txt",
-                "/Users/me/Documents/Misc/2026 - Test - Examples.pdf",
-            ],
-        ),  # case-insensitive path prefix
-        *[
-            (
-                text,
-                [  # folder contents only, never the wiki folder itself
-                    "/Users/me/dev/wiki/package.json",
-                    "/Users/me/dev/wiki/src/assets/pages/wiki-banner.svg",
-                ],
-            )
-            for text in (
-                "in:dev/wiki",
-                "in:/Users/me/dev/wiki",
-                "in:/Users/me/dev/wiki/",
-                "in:/Users/me/dev/wi",
-            )
+        (".pdf", [EXAMPLES]),
+        (".SVG .json", [WIKI_JSON, BANNER]),
+        (".app", [LAUNCHER]),  # folders have extensions too
+        ("dir:wiki", [WIKI]),
+        ("file: wiki", [BANNER, WIKI_JSON]),
+        ("in:/users/me/Doc examples", [OLD, EXAMPLES]),  # case-insensitive path prefix
+        *[  # folder contents only, never the wiki folder itself
+            (f"in:{folder}", [WIKI_JSON, BANNER])
+            for folder in ("dev/wiki", WIKI[:-1], WIKI, WIKI[:-3])
         ],
-        ("in:toolkits swift", ["/Users/me/dev/toolkits/apps/find/Find.swift"]),
-        (
-            "in:dev .swift file:",
-            [
-                "/Users/me/dev/other/Package.swift",
-                "/Users/me/dev/toolkits/apps/find/Find.swift",
-            ],
-        ),
-        (
-            ".pdf .txt in:misc",
-            ["/Users/me/Documents/Misc/2026 - Test - Examples.pdf"],
-        ),
-        ("in: dir: wiki", ["/Users/me/dev/wiki/"]),  # a bare in: filters nothing
-        (
-            "kind:code",
-            [
-                "/Users/me/dev/wiki/package.json",
-                "/Users/me/dev/other/Package.swift",
-                "/Users/me/dev/toolkits/apps/find/Find.swift",
-            ],
-        ),
-        (
-            "kind:doc examples",
-            [
-                "/Users/me/Documents/notes/examples-old.txt",
-                "/Users/me/Documents/Misc/2026 - Test - Examples.pdf",
-            ],
-        ),
-        ("kind:im", ["/Users/me/dev/wiki/src/assets/pages/wiki-banner.svg"]),  # unique prefix
+        ("in:toolkits swift", [FIND]),
+        ("in:dev .swift file:", [PACKAGE, FIND]),
+        (".pdf .txt in:misc", [EXAMPLES]),
+        ("in: dir: wiki", [WIKI]),  # a bare in: filters nothing
+        ("kind:code", [WIKI_JSON, PACKAGE, FIND]),
+        ("kind:doc examples", [OLD, EXAMPLES]),
+        ("kind:im", [BANNER]),  # unique prefix
         *[
-            (
-                text,  # filter nothing: ambiguous kind, bare -
-                [
-                    "/Users/me/dev/wiki/",
-                    "/Users/me/dev/wiki/src/assets/pages/wiki-banner.svg",
-                    "/Users/me/dev/wiki/package.json",
-                ],
-            )
+            (text, [WIKI, BANNER, WIKI_JSON])  # filter nothing: ambiguous kind, bare -
             for text in ("kind:a wiki", "wiki -", "wiki -.", 'wiki ""', 'wiki "', 'wiki -"')
         ],
-        ("wiki -banner", ["/Users/me/dev/wiki/", "/Users/me/dev/wiki/package.json"]),
+        ("wiki -banner", [WIKI, WIKI_JSON]),
         # quoted text must appear as is (case-insensitive), spaces and / included
         *[
-            (text, ["/Users/me/Documents/Misc/2026 - Test - Examples.pdf"])
+            (text, [EXAMPLES])
             for text in ('"2026 - test"', '"TEST - E', '"2026 - test" examples')
         ],
-        ('"i/p"', ["/Users/me/dev/wiki/package.json"]),  # fuzzy i/p also finds wiki-banner.svg
+        ('"i/p"', [WIKI_JSON]),  # fuzzy i/p also finds wiki-banner.svg
         ('"bnr"', []),  # fuzzy bnr finds wiki-banner.svg
         ('5" plan', []),  # a quote inside a token is a plain letter
-        ('wiki -"wiki-"', ["/Users/me/dev/wiki/", "/Users/me/dev/wiki/package.json"]),
-        *[
-            (text, ["/Users/me/Documents/notes/examples-old.txt"])
-            for text in ("examples -.pdf", "examples -in:misc")
-        ],
-        (  # an escaped space stays inside the excluded folder, which does not exist
-            "examples -in:/users/me/documents/n\\ o",
-            [
-                "/Users/me/Documents/notes/examples-old.txt",
-                "/Users/me/Documents/Misc/2026 - Test - Examples.pdf",
-            ],
-        ),
-        (
-            "wiki -kind:code",
-            ["/Users/me/dev/wiki/", "/Users/me/dev/wiki/src/assets/pages/wiki-banner.svg"],
-        ),
+        ('wiki -"wiki-"', [WIKI, WIKI_JSON]),
+        *[(text, [OLD]) for text in ("examples -.pdf", "examples -in:misc")],
+        # an escaped space stays inside the excluded folder, which does not exist
+        ("examples -in:/users/me/documents/n\\ o", [OLD, EXAMPLES]),
+        ("wiki -kind:code", [WIKI, BANNER]),
         ("-wiki .json .svg", []),
-        (
-            "1launcher -in:library",
-            ["/Applications/1Launcher.app/", "/Users/me/.config/1Launcher/"],
-        ),
-        ("-users", ["/Applications/1Launcher.app/"]),  # a word anywhere in the path
-        *[
-            (text, ["/Users/me/Documents/Über/plan.txt"])
-            for text in ["in:über", "in:/Users/me/Documents/ÜBER"]
-        ],
-        *[(text, []) for text in ["zzz", "seek nonexistent", ""]],  # unmatched, empty
+        ("1launcher -in:library", [LAUNCHER, LAUNCHER_CONFIG]),
+        ("-users", [LAUNCHER]),  # a word anywhere in the path
+        *[(text, [PLAN]) for text in ("in:über", "in:/Users/me/Documents/ÜBER")],
+        *[(text, []) for text in ("zzz", "seek nonexistent", "")],  # unmatched, empty
     ],
 )
 def test_results(seek: tuple[str, str], text: str, expected: list[str]) -> None:
@@ -787,8 +798,32 @@ def test_age_and_size_filters(
 ) -> None:
     """mod: keeps recently modified paths, > and < keep files above or below a size."""
     folder = os.path.dirname(aged_index)
-    found = query(seek, text, "--limit", "10", index_path=aged_index)
-    assert found == [f"{folder}/t/{name}" for name in expected]  # largest first for sizes
+    for index_path in (aged_index, f"{aged_index}.bin"):  # read live, stored in the index
+        found = query(seek, text, "--limit", "10", index_path=index_path)
+        assert found == [f"{folder}/t/{name}" for name in expected]  # largest first for sizes
+
+
+def test_stored_dates_and_sizes(seek: tuple[str, str], tmp_path: Path) -> None:
+    """Stored dates and sizes need an event to change, but for paths changed within a day."""
+    now, day = time.time(), 86400
+    paths = [f"{tmp_path}/{name}" for name in ("log", "note")]
+    for path, days in zip(paths, (0.5, 5), strict=True):
+        open(path, "w").close()
+        os.utime(path, (now - days * day, now - days * day))
+    index_path = write_index(tmp_path, paths)
+    run(seek, "--build-index", index_path, f"{index_path}.bin", check=True)
+    for path in paths:
+        with open(path, "w") as file:
+            file.write("x" * 2000)
+
+    def found(*flags: str) -> list[list[str]]:
+        texts = ("mod:1h", ">1kb")
+        return [query(seek, text, *flags, index_path=f"{index_path}.bin") for text in texts]
+
+    assert found() == [paths[:1]] * 2  # macOS reports writes to an open log only on close
+    assert [sorted(rows) for rows in found("--touched", paths[1])] == [paths] * 2
+    os.remove(paths[0])
+    assert found("--touched", paths[1]) == [paths[1:]] * 2
 
 
 def test_mod_rank_far_dates(seek: tuple[str, str], tmp_path: Path) -> None:
@@ -806,7 +841,7 @@ def test_mod_rank_far_dates(seek: tuple[str, str], tmp_path: Path) -> None:
     ("text", "expected_first"),
     [
         ("{tmp}/b.txt", "b.txt"),  # pinned above b.txt.bak, which usage ranks first
-        ("  {tmp}/b.txt/ ", "b.txt"),
+        ("  {tmp}//b.txt/ ", "b.txt"),  # repeated slashes, as in: takes them
         ("{tmp}/B.TXT", "b.txt"),  # case-insensitive, as APFS
         ("{tmp}/new\\ dir", "new dir/"),  # terminal-escaped space
         ("{tmp}/b.tx", "b.txt.bak"),  # a partial path pins nothing
@@ -1344,8 +1379,26 @@ def test_watch_batch(
     if event == "renamed":  # indexed before and after, yet it may hold other files now
         index_path = write_index(tmp_path, ["/usr/bin/"])
         assert changes(seek, ["/usr/bin"], *flags, "--index", index_path) == [
-            "rescan /usr/bin"
+            "rescan /usr/bin",
+            "touch /usr/bin",
         ]
+
+
+@pytest.mark.parametrize(
+    ("event", "expected"),
+    [
+        ("modified", ["touch /x/a.txt"]),
+        ("created", ["touch /x", "touch /x/a.txt"]),  # /x/new.tmp is gone again
+    ],
+)
+def test_watch_touched(
+    seek: tuple[str, str], tmp_path: Path, event: str, expected: list[str]
+) -> None:
+    """Indexed paths get a new date, as does the folder something came or went in."""
+    index_path = write_index(tmp_path, ["/x/", "/x/a.txt"])
+    flags = ("--roots", "--event", event, "--index", index_path)
+    found = changes(seek, ["/x/a.txt", "/x/new.tmp"], *flags)
+    assert [line for line in found if line.startswith("touch")] == expected
 
 
 @pytest.mark.parametrize("mapped", [False, True], ids=["text-index", "mapped-index"])
@@ -1441,6 +1494,7 @@ def test_live_reindex(seek: tuple[str, str], tmp_path: Path) -> None:
     steps = (
         "indexed",
         "patched",
+        "dated",
         "kept by a reindex that reuses the old scan",
         "every change counts during a scan",
         "removed during a scan",
@@ -1494,24 +1548,19 @@ def test_index_sh_scans_drives(tmp_path: Path) -> None:
         f"{drive}/dev/",
         f"{drive}/dev/notes.txt",
     ]
+
+    def scan_folder(root: str) -> list[str]:
+        script = f"{ROOT}/apps/seek/index.sh"
+        command = ["zsh", script, "--folder", root, *excludes]
+        result = subprocess.run(command, check=True, capture_output=True, text=True)
+        return sorted(result.stdout.splitlines())
+
     # --folder (an in: folder scan) lists the same paths below its root, with the same excludes
-    folder = subprocess.run(
-        ["zsh", f"{ROOT}/apps/seek/index.sh", "--folder", drive, *excludes],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    assert sorted(folder.stdout.splitlines()) == scan(tmp_path, [drive], *excludes)[1:]
+    listed = scan_folder(drive)
+    assert listed == scan(tmp_path, [drive], *excludes)[1:]
     # a root typed in another case keeps that case, and Settings folders below it still apply
-    upper = subprocess.run(
-        ["zsh", f"{ROOT}/apps/seek/index.sh", "--folder", drive.upper(), *excludes],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    assert sorted(upper.stdout.splitlines()) == [
-        path.replace(drive, drive.upper(), 1) for path in sorted(folder.stdout.splitlines())
-    ]
+    upper = drive.upper()
+    assert scan_folder(upper) == [path.replace(drive, upper, 1) for path in listed]
 
 
 def test_index_reuse(tmp_path: Path) -> None:

@@ -14,8 +14,7 @@ let relative_formatter: RelativeDateTimeFormatter = {
 // Read live, so it is current even if the index isn't. `countable`: the folder's item count is worth
 // loading.
 func row_detail(_ path: String, item_count: String?) -> (text: String, missing: Bool, countable: Bool) {
-  var info = stat()
-  if lstat(path, &info) != 0 { return ("deleted since indexing", true, false) }
+  guard let info = file_info(path) else { return ("deleted since indexing", true, false) }
   let modified = Date(timeIntervalSince1970: TimeInterval(info.st_mtimespec.tv_sec))
   let age = Date().timeIntervalSince(modified)
   let date_text =
@@ -233,7 +232,7 @@ let help_sections: [(title: String, rows: [(syntax: String, meaning: String)])] 
     ]
   ),
   (
-    "Keys",
+    "Keys and actions",
     [
       ("↩\u{FE0E}  ⌘↩\u{FE0E}", "open / reveal in Finder"),
       ("⌘E", "open in your editor"),
@@ -247,6 +246,9 @@ let help_sections: [(title: String, rows: [(syntax: String, meaning: String)])] 
       ("↑", "earlier searches (in an empty field)"),
       ("⌘/  Esc", "this help / close"),
       ("⌘,", "settings"),
+      ("ssh", "status · ssh <alias> to renew access"),
+      ("otp", "accounts · otp check to verify"),
+      ("otp fill", "token number + paired Brave host"),
     ]
   ),
 ]
@@ -287,6 +289,21 @@ func help_text() -> NSAttributedString {
   return out
 }
 
+extension NSView {
+  func track_hover() {
+    if trackingAreas.contains(where: { $0.owner === self }) { return }  // .inVisibleRect follows the view, so one lasts
+    addTrackingArea(
+      NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+  }
+}
+
+func small_note(_ text: String = "") -> NSTextField {
+  let note = NSTextField(wrappingLabelWithString: text)
+  note.font = .systemFont(ofSize: 11)
+  note.textColor = .secondaryLabelColor
+  return note
+}
+
 // The search field keeps focus, so the table never draws its (active) selection: draw it here.
 final class ResultRow: NSTableRowView {
   var hovered = false {
@@ -300,9 +317,7 @@ final class ResultRow: NSTableRowView {
   // tracked while Seek is inactive too: its panel never activates the app
   override func updateTrackingAreas() {
     super.updateTrackingAreas()
-    if !trackingAreas.isEmpty { return }  // .inVisibleRect follows the row, so one area lasts
-    addTrackingArea(
-      NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+    track_hover()
   }
   override func mouseEntered(with event: NSEvent) { hovered = true }
   override func mouseExited(with event: NSEvent) { hovered = false }

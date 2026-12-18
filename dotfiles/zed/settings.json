@@ -22,7 +22,7 @@
   "telemetry": { "metrics": false },
   "project_panel": { "dock": "left" },
   "outline_panel": { "dock": "left" },
-  "git_panel": { "dock": "left" },
+  "git_panel": { "dock": "left", "file_icons": true },
   "collaboration_panel": { "dock": "left" },
   "terminal": { "dock": "right" },
   "agent": {

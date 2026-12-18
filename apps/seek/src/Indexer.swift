@@ -3,7 +3,7 @@ import AppKit
 // Created, removed and renamed paths patch the index (live_patch, well under 1 ms). FSEvents batches
 // them for live_latency, and the first relevant one arms a timer for live_settle so bursts (unzip,
 // git checkout) cost one patch. Only dropped events, Settings changes, (un)mounted drives and
-// patches over live_patch_max paths need a reindex (index.sh, ~0.6 s wall and ~2.5 CPU-s). Those
+// patches over live_patch_max paths need a reindex (index.sh, ~2.5 CPU-s, and ~4 for the dates and sizes). Those
 // start at least live_min_interval apart, so that steady churn stays cheap.
 let live_latency: CFTimeInterval = 1
 let live_settle: TimeInterval = 1
@@ -13,6 +13,8 @@ let live_patch_max = 5000  // changed paths, or paths found in changed folders
 let live_change_flags = FSEventStreamEventFlags(
   kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemRemoved | kFSEventStreamEventFlagItemRenamed
     | kFSEventStreamEventFlagItemCloned)
+let live_touch_flags = FSEventStreamEventFlags(
+  kFSEventStreamEventFlagItemModified | kFSEventStreamEventFlagItemInodeMetaMod)
 let live_dropped_flags = FSEventStreamEventFlags(
   kFSEventStreamEventFlagUserDropped | kFSEventStreamEventFlagKernelDropped)
 let live_subtree_flag = FSEventStreamEventFlags(kFSEventStreamEventFlagMustScanSubDirs)
@@ -39,13 +41,19 @@ struct WatchFilter {
     for idx in 0..<paths.count {
       let event = flags(idx)
       if event & live_dropped_flags != 0 { return LiveChanges(roots: drives.union(["/"])) }
-      guard event & (live_change_flags | live_subtree_flag) != 0, let path = paths[idx] as? String else { continue }
+      guard event & (live_change_flags | live_touch_flags | live_subtree_flag) != 0, let path = paths[idx] as? String
+      else { continue }
       if event & live_subtree_flag != 0 {
         // events inside were merged into this one, so what it holds is unknown
         if path == "/" || path == "/Volumes" { return LiveChanges(roots: drives.union(["/"])) }
         if path == scan_root(path) { changes.roots.insert(path) } else if covers(path) { changes.rescans.insert(path) }
-      } else if changed(path) {
-        changes.paths.insert(path)
+      } else {
+        if event & live_change_flags != 0 {
+          if changed(path) { changes.paths.insert(path) }
+          let folder = (path as NSString).deletingLastPathComponent  // even a temporary file changes its date
+          if touched(folder) { changes.touched.insert(folder) }
+        }
+        if touched(path) { changes.touched.insert(path) }
       }
       // a folder that replaced another brings other contents without events for them
       if event & live_renamed_flag != 0 && covers(path) && on_disk(path) == .folder { changes.rescans.insert(path) }
@@ -88,17 +96,21 @@ struct WatchFilter {
     guard let root = scan_root(path), path != root, indexed || covers(path) else { return false }
     return index == nil || scanning || (on_disk(path) != nil) != indexed
   }
+
+  func touched(_ path: String) -> Bool { scanning ? covers(path) : index?.find(path) != nil }
 }
 
-// Paths to patch, folders to patch with all they hold, and roots to reindex.
+// Paths to patch, folders to patch with all they hold, roots to reindex, and indexed paths whose date
+// or size may be new.
 struct LiveChanges {
-  var paths = Set<String>(), rescans = Set<String>(), roots = Set<String>()
-  var is_empty: Bool { paths.isEmpty && rescans.isEmpty && roots.isEmpty }
+  var paths = Set<String>(), rescans = Set<String>(), roots = Set<String>(), touched = Set<String>()
+  var is_empty: Bool { paths.isEmpty && rescans.isEmpty && roots.isEmpty && touched.isEmpty }
 
   mutating func merge(_ other: LiveChanges) {
     paths.formUnion(other.paths)
     rescans.formUnion(other.rescans)
     roots.formUnion(other.roots)
+    touched.formUnion(other.touched)
   }
 }
 
@@ -130,10 +142,15 @@ func live_patch(_ base: PathIndex, _ changes: LiveChanges, _ filter: WatchFilter
       if added.count > live_patch_max { return nil }
     }
   }
-  return base.patched(removing: removed, adding: added)
+  let patched = base.patched(removing: removed, adding: added)
+  for line in changes.touched.union(added) {
+    patched?.refresh_stat(trim_slash(line))
+  }
+  return patched
 }
 
 // `delay` counts the seconds the Mac sleeps.
+@discardableResult
 func after(_ delay: TimeInterval, _ action: @escaping () -> Void) -> DispatchWorkItem {
   let work = DispatchWorkItem(block: action)
   DispatchQueue.main.asyncAfter(wallDeadline: .now() + delay, execute: work)
@@ -216,13 +233,13 @@ final class Indexer {
   }
 
   func update_filter() {
-    let filter = WatchFilter(exclude_lines, drives: drives, index: index, scanning: scan != nil)
+    let filter = WatchFilter(controller.config.index_excludes, drives: drives, index: index, scanning: scan != nil)
     watch_queue.async { self.filter = filter }
   }
 
   func follow(_ changes: LiveChanges) {
     if !changes.roots.isEmpty { schedule(changes.roots) }
-    pending.merge(LiveChanges(paths: changes.paths, rescans: changes.rescans))
+    pending.merge(LiveChanges(paths: changes.paths, rescans: changes.rescans, touched: changes.touched))
     if pending.paths.count > live_patch_max {
       schedule(scan_roots(of: pending))
       pending = LiveChanges()
@@ -245,7 +262,8 @@ final class Indexer {
     let changes = pending
     pending = LiveChanges()
     patching = true
-    let filter = WatchFilter(exclude_lines, drives: drives, index: base, opened: Set(controller.usage.keys))
+    let filter = WatchFilter(
+      controller.config.index_excludes, drives: drives, index: base, opened: Set(controller.usage.keys))
     patch_queue.async {
       let patched = live_patch(base, changes, filter)
       DispatchQueue.main.async {
@@ -253,7 +271,7 @@ final class Indexer {
         guard let patched else { return self.schedule(self.scan_roots(of: changes)) }
         if self.index !== base { return self.follow(changes) }
         if patched === base { return }
-        self.applied.merge(changes)
+        self.applied.merge(LiveChanges(paths: changes.paths, rescans: changes.rescans))
         if self.applied.paths.count > live_patch_max {  // too many to redo: the next reindex rescans
           self.dirty.formUnion(self.scan_roots(of: self.applied))
           self.applied = LiveChanges()
@@ -283,10 +301,10 @@ final class Indexer {
     }
     dirty.formIntersection(roots)
     let reused = roots.subtracting(dirty)
-    let filter = WatchFilter(exclude_lines, drives: drives, index: nil)
+    let filter = WatchFilter(controller.config.index_excludes, drives: drives, index: nil)
     let process: Process, stderr = Pipe()
     do {
-      process = try index_script([default_index_path], exclude_lines: exclude_lines)
+      process = try index_script([default_index_path], exclude_lines: controller.config.index_excludes)
       let variables = [
         "SEEK_DRIVES": drives.filter(filter.covers).sorted().joined(separator: "\n"),
         "SEEK_REUSE": reused.joined(separator: "\n"), "SEEK_BIN": Bundle.main.executablePath!,

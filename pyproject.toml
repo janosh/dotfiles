@@ -52,7 +52,7 @@ extend-exclude = ["dotfiles/text-replacements.json"] # base64 values
 
 [[tool.prek.repos]]
 repo = "https://github.com/astral-sh/ruff-pre-commit"
-rev = "v0.17.6"
+rev = "v0.17.8"
 hooks = [
   { id = "ruff-check", args = ["--fix"] },
   { id = "ruff-format", types = ["python"] }, # default also formats markdown
@@ -108,7 +108,7 @@ types_or = ["shell", "zsh"]
 
 [[tool.prek.repos]]
 repo = "https://github.com/shellcheck-py/shellcheck-py"
-rev = "v0.11.0.1-1"
+rev = "v0.12.0.1"
 hooks = [
   # -x/--external-sources: Allow 'source' outside of FILES
   # shellcheck has no zsh support, so skip zsh files (e.g. .zshrc)
@@ -130,7 +130,7 @@ hooks = [
 
 [[tool.prek.repos]]
 repo = "https://github.com/rvben/rumdl-pre-commit"
-rev = "v0.4.1"
+rev = "v0.4.2"
 hooks = [
   # MD013: line too long
   # MD033: no inline HTML

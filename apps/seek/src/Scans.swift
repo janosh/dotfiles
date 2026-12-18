@@ -45,11 +45,9 @@ func collect_content_paths(_ process: Process, limit: Int) throws -> PathIndex {
       let path = String(decoding: buffer[cursor..<nul], as: UTF8.self)
       cursor = nul + 1
       if path.contains("\n") { continue }  // the index format is one path per line
-      var info = stat()
-      let exists = lstat(path, &info) == 0
-      let is_dir = exists && info.st_mode & S_IFMT == S_IFDIR
+      let info = file_info(path) ?? stat()
       let sunk = path.contains("/.") || path.contains("/Library/")
-      found.append((is_dir ? path + "/" : path, sunk, exists ? Int(info.st_mtimespec.tv_sec) : 0))
+      found.append((info.st_mode & S_IFMT == S_IFDIR ? path + "/" : path, sunk, info.st_mtimespec.tv_sec))
     }
   }
   if process.isRunning { process.terminate() }  // enough paths
@@ -59,11 +57,7 @@ func collect_content_paths(_ process: Process, limit: Int) throws -> PathIndex {
     let message = String(decoding: stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     throw SeekError(description: "mdfind failed (\(process.terminationStatus)): \(message)")
   }
-  let ranked = found.sorted { lhs, rhs in
-    if lhs.sunk != rhs.sunk { return !lhs.sunk }
-    if lhs.mtime != rhs.mtime { return lhs.mtime > rhs.mtime }
-    return lhs.path < rhs.path
-  }
+  let ranked = found.sorted { ($0.sunk ? 1 : 0, -$0.mtime, $0.path) < ($1.sunk ? 1 : 0, -$1.mtime, $1.path) }
   return PathIndex(bytes: Array(ranked.prefix(limit).map { $0.path + "\n" }.joined().utf8))
 }
 
@@ -121,8 +115,7 @@ func deepest_in_folder(_ query: String) -> String? {
 
 // Ignores case and Unicode form, as in: does.
 func folder_contains(_ folder: String, _ path: String) -> Bool {
-  let folder = Array(folder.flatMap(fold_cluster)), path = Array(path.flatMap(fold_cluster))
-  return path == folder || path.starts(with: folder + [47])
+  (fold(path) + [47]).starts(with: fold(folder) + [47])
 }
 
 func needs_scan(_ folder: String, _ filter: WatchFilter) -> Bool {
@@ -131,7 +124,7 @@ func needs_scan(_ folder: String, _ filter: WatchFilter) -> Bool {
   var info = stat()
   guard stat(resolved, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { return false }
   let real = String(cString: resolved)  // also the on-disk case, which in: ignores
-  return real.flatMap(fold_cluster) != folder.flatMap(fold_cluster) || !filter.indexes_contents(real)
+  return fold(real) != fold(folder) || !filter.indexes_contents(real)
 }
 
 struct ScanOutcome {

@@ -24,8 +24,11 @@ description: "Launch, monitor, resume and stop long compute runs on HPC login no
 ## Launching over ssh
 
 - Background only the long command: `ssh -n host 'cd dir; setsid nohup cmd > log 2>&1 < /dev/null &'`. Backgrounding an `a && b && cmd &` chain keeps the channel open and the call hangs.
+- Remote commands run in the login shell, which may be zsh: it doesn't word-split unquoted `$var`. Pass multi-word arguments literally, or run the command through `bash -c` or a script file.
 - Load-balanced aliases land on a random login node. Record `hostname` per launch, inspect via an internal hop (`ssh loginNN`), and track progress through files on the shared filesystem, not `pgrep`.
-- Keep calls over a shared ControlMaster short (sites cap concurrent sessions per connection); the master expires or dies with a gateway reboot. If `ssh -O check host` fails, ask the user to log in again; never handle passwords or one-time codes.
+- Keep calls over a shared ControlMaster short. Sites cap concurrent sessions per connection and the master expires or dies with a gateway reboot.
+- On the Mac, check local certificates and control sockets with `~/.local/bin/seek ssh status --json`. Use `~/.local/bin/seek ssh --help` to list installed profiles and aliases. If the requested alias needs a certificate or SSH master, tell the user which cluster needs Touch ID and run `~/.local/bin/seek ssh <alias>` once with access to the local SSH sockets, 1Password and network. Seek handles the gateway. Allow time for approval and a fresh code, then use `ssh -o BatchMode=yes <alias> ...`. Use group profiles or `seek ssh renew <profile>` only when explicitly requested.
+- If renewal fails or approval is denied, stop and report it. Never retry credentials, run `op` directly for cluster access, inspect authenticator data or ask the user to share passwords, QR codes or one-time codes. For other hosts ask the user to log in again.
 - To share one pool of work units across unequal hosts, claim each unit with an atomic `mkdir claims/<idx>` on the shared filesystem, recording host, start time and exit status in it.
 
 ## Waiters and orchestration loops

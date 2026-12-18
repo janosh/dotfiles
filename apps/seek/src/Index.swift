@@ -1,10 +1,6 @@
-import AppKit
+import Foundation
 
 let default_index_path = "\(NSHomeDirectory())/.cache/seek/paths.txt"  // the index is built from it, beside it
-let max_results = 100
-let preview_width: CGFloat = 420
-let status_font = NSFont.systemFont(ofSize: 11)
-let quick_look_animation_seconds = 0.4
 
 // === Index ===
 
@@ -28,6 +24,9 @@ let char_bits: [UInt64] = (0..<256).map { byte in
   if lowered >= 48 && lowered <= 57 { return 1 << UInt64(26 + lowered - 48) }
   return 1 << UInt64(36 + lowered % 27)
 }
+@inline(__always) func char_mask(_ bytes: some Sequence<UInt8>) -> UInt64 {
+  bytes.reduce(live_bit) { $0 | char_bits[Int($1)] }
+}
 
 // Lowercased and NFC, so "Ä", "ä" and NFD "a\u{308}" (~90% of non-ASCII names in a real index) match,
 // while a stays distinct. Clusters that fold longer ("İ") stay as they are, since paths fold in place.
@@ -36,6 +35,8 @@ func fold_cluster(_ cluster: Character) -> [UInt8] {
   let folded = original.lowercased().precomposedStringWithCanonicalMapping
   return (folded.utf8.count <= original.utf8.count ? folded : original).utf8.map { $0 &- 65 < 26 ? $0 + 32 : $0 }
 }
+
+func fold(_ text: some StringProtocol) -> [UInt8] { text.flatMap(fold_cluster) }
 
 // Pads shorter forms with 0 bytes, so that byte offsets still line up with the original path. Invalid
 // UTF-8 only gets ASCII lowercasing, as decoding it would shift every offset after it.
@@ -123,6 +124,7 @@ func huge_folders(_ src: UnsafeBufferPointer<UInt8>) -> [[UInt8]] {
 
 // Sections of an index file start at multiples of this, the largest page size of any Mac.
 let page_bytes = 16384
+typealias IndexSection = (base: UnsafeRawPointer?, count: Int, bytes: Int)
 func page_aligned(_ bytes: Int) -> Int { (bytes + page_bytes - 1) / page_bytes * page_bytes }
 
 // Append-only storage, shared by an index and the patched ones made from it: each reads only what it
@@ -134,6 +136,7 @@ final class Arena<Element> {
   private(set) var count: Int
   private let size: Int
   var bytes: Int { count * MemoryLayout<Element>.stride }
+  var section: IndexSection { (UnsafeRawPointer(base), count, bytes) }
 
   init(capacity: Int, count: Int = 0) {
     self.capacity = capacity
@@ -178,6 +181,16 @@ struct HashTable {
   var used = 0
   var is_crowded: Bool { used * 4 >= slots.count * 3 }
 
+  init(slots: Arena<Int32> = Arena(capacity: 1024, count: 1024), used: Int = 0) {
+    (self.slots, self.used) = (slots, used)
+  }
+
+  // Twice the size of a crowded table, with the `items` it holds.
+  init(replacing table: HashTable, _ items: some Sequence<(UInt64, Int)>) {
+    self.init(slots: Arena(capacity: table.slots.count * 2, count: table.slots.count * 2))
+    for (hash, idx) in items { insert(hash, idx) }
+  }
+
   @inline(__always) private func slot(_ hash: UInt64) -> Int {
     Int(truncatingIfNeeded: hash ^ hash >> 32) & (slots.count - 1)
   }
@@ -219,8 +232,25 @@ struct Dir {
   let folded: Bool  // non-ASCII: the matching form follows the path
 }
 
+// Of the entry with the same number. A date of 0 is not known (yet).
+struct FileStat {
+  var modified = 0, size = 0  // seconds since 1970, bytes
+
+  init() {}
+
+  // Nil if nothing is there. Links are not followed.
+  @inline(__always) init?(_ path: UnsafePointer<CChar>) {
+    guard let info = file_info(path) else { return nil }
+    (modified, size) = (info.st_mtimespec.tv_sec, Int(info.st_size))
+  }
+}
+
+// macOS reports a write only once the file is closed, so stored dates this recent (seconds) are not
+// trusted: logs and databases stay open for hours.
+let live_stat_age = 86400
+
 struct PathStore {
-  let names: Arena<UInt8>, dir_text: Arena<UInt8>, dirs: Arena<Dir>, entries: Arena<Entry>
+  let names: Arena<UInt8>, dir_text: Arena<UInt8>, dirs: Arena<Dir>, entries: Arena<Entry>, stats: Arena<FileStat>
   var by_path: HashTable, by_folder: HashTable
 
   // Text capacity covers every path twice, as the matching form follows non-ASCII ones. Reading a
@@ -230,8 +260,8 @@ struct PathStore {
     dir_text = Arena(capacity: 2 * max_bytes + 1 << 16)
     dirs = Arena(capacity: max_bytes + 1)
     entries = Arena(capacity: max_bytes + 1)
-    by_path = HashTable(slots: Arena(capacity: 1024, count: 1024))
-    by_folder = HashTable(slots: Arena(capacity: 1024, count: 1024))
+    stats = Arena(capacity: max_bytes + 1)
+    (by_path, by_folder) = (HashTable(), HashTable())
   }
 
   // Maps the sections of an index file (see PathIndex.save), with room for patches to append.
@@ -240,6 +270,7 @@ struct PathStore {
     dir_text = try Arena(file: file, offset: offsets[1], count: counts[1], slack: 1 << 25)
     dirs = try Arena(file: file, offset: offsets[2], count: counts[2], slack: 1 << 17)
     entries = try Arena(file: file, offset: offsets[3], count: counts[3], slack: 1 << 18)
+    stats = try Arena(file: file, offset: offsets[6], count: counts[6], slack: 1 << 18)
     by_path = HashTable(slots: try Arena(file: file, offset: offsets[4], count: counts[4], slack: 0), used: used.0)
     by_folder = HashTable(slots: try Arena(file: file, offset: offsets[5], count: counts[5], slack: 0), used: used.1)
   }
@@ -277,6 +308,12 @@ final class Scratch {
   init(_ index: PathIndex) {
     orig = .allocate(capacity: index.max_length + 2)
     lower = .allocate(capacity: index.max_length + 2)
+  }
+
+  // The path of this length in `orig`, for system calls.
+  @inline(__always) func c_path(_ length: Int) -> UnsafePointer<CChar> {
+    orig[length] = 0
+    return UnsafeRawPointer(orig).assumingMemoryBound(to: CChar.self)
   }
 
   deinit {
@@ -347,7 +384,7 @@ struct IndexBuilder {
     var flags = info.flags, mask = info.mask
     if non_ascii {
       // mask what matching compares against: the folded form
-      mask = fold[..<(info.end - start)].reduce(live_bit) { $0 | char_bits[Int($1)] }
+      mask = char_mask(fold[..<(info.end - start)])
       if name.contains(where: { $0 >= 128 }) {
         flags |= flag_folded
         let folded = fold[(info.end - start - name.count)..<(info.end - start)]
@@ -355,15 +392,11 @@ struct IndexBuilder {
       }
     }
     let entry = Entry(mask: mask, name: Int32(offset), packed: UInt32(dir) << 8 | UInt32(flags))
-    guard let idx = store.entries.append(entry) else { return false }
+    guard let idx = store.entries.append(entry), store.stats.append(FileStat()) != nil else { return false }
     store.by_path.insert(info.hash, idx)
     if store.by_path.is_crowded {
-      var bigger = HashTable(
-        slots: Arena(capacity: store.by_path.slots.count * 2, count: store.by_path.slots.count * 2))
-      for idx in 0..<count where store.entries.base[idx].mask != 0 {
-        bigger.insert(store.entry_hash(store.entries.base[idx]), idx)
-      }
-      store.by_path = bigger
+      let live = (0..<count).lazy.filter { entries[$0].mask != 0 }
+      store.by_path = HashTable(replacing: store.by_path, live.map { [store] in (store.entry_hash(entries[$0]), $0) })
     }
     max_length = max(max_length, info.end - start)
     n_live += 1
@@ -379,10 +412,8 @@ struct IndexBuilder {
     else { return nil }
     store.by_folder.insert(hash, idx)
     if store.by_folder.is_crowded {
-      let size = store.by_folder.slots.count * 2
-      var bigger = HashTable(slots: Arena(capacity: size, count: size))
-      for idx in 0..<store.dirs.count { bigger.insert(store.dirs.base[idx].hash, idx) }
-      store.by_folder = bigger
+      let dirs = store.dirs
+      store.by_folder = HashTable(replacing: store.by_folder, (0..<dirs.count).lazy.map { (dirs.base[$0].hash, $0) })
     }
     return idx
   }
@@ -426,8 +457,8 @@ struct IndexBuilder {
   }
 }
 
-// Patches mark removed entries in place, so an older index loses them too, and append new ones, which
-// only the patched index sees. Both happen on one queue (Indexer.patch_queue).
+// Patches mark removed entries and update dates and sizes in place, so an older index gets that too, and
+// append new entries, which only the patched index sees. All of it happens on one queue (Indexer.patch_queue).
 final class PathIndex: @unchecked Sendable {
   let store: PathStore
   let entries: UnsafeBufferPointer<Entry>
@@ -489,28 +520,21 @@ final class PathIndex: @unchecked Sendable {
   func save(to path: String) throws {
     let folders = Array(collapsed.joined(separator: "\n").utf8)
     try folders.withUnsafeBytes { folder_bytes in
-      let sections: [(UnsafeRawPointer?, Int)] = [
-        (UnsafeRawPointer(store.names.base), store.names.bytes),
-        (UnsafeRawPointer(store.dir_text.base), store.dir_text.bytes),
-        (UnsafeRawPointer(store.dirs.base), store.dirs.bytes),
-        (UnsafeRawPointer(store.entries.base), store.entries.bytes),
-        (UnsafeRawPointer(store.by_path.slots.base), store.by_path.slots.bytes),
-        (UnsafeRawPointer(store.by_folder.slots.base), store.by_folder.slots.bytes),
-        (folder_bytes.baseAddress, folder_bytes.count),
-      ]
-      let counts = [
-        store.names.count, store.dir_text.count, store.dirs.count, store.entries.count, store.by_path.slots.count,
-        store.by_folder.slots.count, folder_bytes.count,
+      let sections = [
+        store.names.section, store.dir_text.section, store.dirs.section, store.entries.section,
+        store.by_path.slots.section, store.by_folder.slots.section, store.stats.section,
+        (folder_bytes.baseAddress, folder_bytes.count, folder_bytes.count),
       ]
       let header =
-        [build_stamp, n_live, max_length, store.by_path.used, store.by_folder.used] + counts + sections.map(\.1)
+        [build_stamp, n_live, max_length, store.by_path.used, store.by_folder.used]
+        + sections.map(\.count) + sections.map(\.bytes)
       let tmp_path = path + ".tmp"  // renamed into place: a mapped file must never change
       guard FileManager.default.createFile(atPath: tmp_path, contents: nil),
         let file = FileHandle(forWritingAtPath: tmp_path)
       else { throw CocoaError(.fileWriteUnknown) }
       try file.write(contentsOf: Data(index_magic) + header.withUnsafeBytes { Data($0) })
       var offset = page_bytes
-      for (base, bytes) in sections {
+      for (base, _, bytes) in sections {
         try file.seek(toOffset: UInt64(offset))
         if let base, bytes > 0 {
           let data = Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: base), count: bytes, deallocator: .none)
@@ -526,16 +550,16 @@ final class PathIndex: @unchecked Sendable {
 
   private static func map(_ path: String) throws -> PathIndex {
     let file = try FileHandle(forReadingFrom: URL(fileURLWithPath: path)), fd = file.fileDescriptor
-    var header = [Int](repeating: 0, count: 19)
+    var header = [Int](repeating: 0, count: 21)
     let n_read = header.withUnsafeMutableBytes { pread(fd, $0.baseAddress!, $0.count, off_t(index_magic.count)) }
     // another build may lay the index out differently
     guard n_read == header.count * 8, header[0] == build_stamp else { throw CocoaError(.fileReadCorruptFile) }
-    let counts = Array(header[5..<12]), sizes = header[12...]
+    let counts = Array(header[5..<13]), sizes = header[13...]
     let offsets = sizes.reduce(into: [page_bytes]) { $0.append($0[$0.count - 1] + page_aligned($1)) }
-    guard try file.seekToEnd() >= offsets[7] else { throw CocoaError(.fileReadCorruptFile) }
+    guard try file.seekToEnd() >= offsets[8] else { throw CocoaError(.fileReadCorruptFile) }
     let store = try PathStore(file: fd, offsets: offsets, counts: counts, used: (header[3], header[4]))
-    try file.seek(toOffset: UInt64(offsets[6]))
-    let folders = String(decoding: try file.read(upToCount: counts[6]) ?? Data(), as: UTF8.self)
+    try file.seek(toOffset: UInt64(offsets[7]))
+    let folders = String(decoding: try file.read(upToCount: counts[7]) ?? Data(), as: UTF8.self)
     return PathIndex(
       store, count: store.entries.count, n_live: header[1], max_length: header[2],
       collapsed: folders.split(separator: "\n").map(String.init))
@@ -613,6 +637,27 @@ final class PathIndex: @unchecked Sendable {
 
   func is_dir(_ idx: Int) -> Bool { entries[idx].is_dir }
 
+  // Nil if only the disk can tell.
+  @inline(__always) func known_stat(_ idx: Int, now: Double) -> FileStat? {
+    let stat = store.stats.base[idx]
+    return stat.modified != 0 && Int(now) - stat.modified > live_stat_age ? stat : nil
+  }
+
+  // Stats every path, in ~4 CPU-s for half a million (more threads take more). Only for an index not in use yet.
+  func fill_stats() {
+    let n_parts = 2
+    DispatchQueue.concurrentPerform(iterations: n_parts) { part in
+      let scratch = Scratch(self)
+      for idx in count * part / n_parts..<count * (part + 1) / n_parts {
+        store.stats.base[idx] = FileStat(scratch.c_path(load(entries[idx], into: scratch))) ?? FileStat()
+      }
+    }
+  }
+
+  func refresh_stat(_ path: String) {
+    if let idx = find(path) { store.stats.base[idx] = FileStat(path) ?? FileStat() }
+  }
+
   // The entry of a path without trailing "/".
   func find(_ path: String) -> Int? {
     var path = path
@@ -665,6 +710,12 @@ let build_stamp: Int = {
   guard let path = Bundle.main.executablePath, stat(path, &info) == 0 else { fatalError("Seek: no executable") }
   return info.st_mtimespec.tv_sec * 1_000_000_000 + info.st_mtimespec.tv_nsec
 }()
+
+// Nil if nothing is there. Links are not followed.
+@inline(__always) func file_info(_ path: UnsafePointer<CChar>) -> stat? {
+  var info = stat()
+  return lstat(path, &info) == 0 ? info : nil
+}
 
 enum DiskItem { case file, folder }
 

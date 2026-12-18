@@ -33,8 +33,7 @@ struct QueryFilter: Equatable {
   }
 }
 
-// A unit is required, so "mod:1" and ">10" (on the way to "mod:12h" and ">100mb") filter nothing yet
-// rather than starting a full stat sweep.
+// A unit is required, so "mod:1" and ">10" (on the way to "mod:12h" and ">100mb") filter nothing yet.
 let age_units: [Substring: Double] = ["h": 3600, "d": 86400, "w": 604800, "mo": 2_592_000, "y": 31_536_000]
 let size_units: [Substring: Double] = ["b": 1, "k": 1e3, "kb": 1e3, "m": 1e6, "mb": 1e6, "g": 1e9, "gb": 1e9]
 
@@ -106,15 +105,19 @@ func parent_query(_ query: String) -> String? {
   return query_text(tokens) + " "
 }
 
+// Expands ~ and collapses slashes, as indexed paths have neither.
+func expand_path(_ text: some StringProtocol) -> String {
+  var path = text == "~" || text.hasPrefix("~/") ? NSHomeDirectory() + text.dropFirst() : String(text)
+  while path.contains("//") { path = path.replacingOccurrences(of: "//", with: "/") }
+  return path
+}
+func trim_slash(_ path: String) -> String { path.count > 1 && path.hasSuffix("/") ? String(path.dropLast()) : path }
+
 // The folder of an absolute in: token (in:/x, in:~, in:~/x), ~ expanded, slashes collapsed, none trailing.
 func in_folder(_ token: String) -> String? {
   guard token.lowercased().hasPrefix("in:") else { return nil }
-  var folder = String(token.dropFirst(3))
-  if folder == "~" || folder.hasPrefix("~/") { folder = NSHomeDirectory() + folder.dropFirst() }
-  guard folder.hasPrefix("/") else { return nil }
-  folder = folder.replacingOccurrences(of: "/+", with: "/", options: .regularExpression)
-  if folder.count > 1 && folder.hasSuffix("/") { folder.removeLast() }
-  return folder
+  let folder = expand_path(token.dropFirst(3))
+  return folder.hasPrefix("/") ? trim_slash(folder) : nil
 }
 
 struct ParsedQuery {
@@ -133,12 +136,12 @@ func parse_query(_ query: String) -> ParsedQuery {
       var excluded = QueryFilter(
         extensions: inner.filter.extensions, prefixes: inner.filter.prefixes,
         parent_substrings: inner.filter.parent_substrings)
-      if !inner.text.isEmpty { excluded.path_substrings.append(Array(inner.text.flatMap(fold_cluster))) }
+      if !inner.text.isEmpty { excluded.path_substrings.append(fold(inner.text)) }
       if !excluded.is_empty { filter.excluded.append(excluded) }
     } else if token.first == "\"" {  // "" and a lone " (still being typed) filter nothing
       let text = token.dropFirst().dropLast(token.count > 1 && token.last == "\"" ? 1 : 0)
       if !text.isEmpty {
-        filter.path_substrings.append(Array(text.flatMap(fold_cluster)))
+        filter.path_substrings.append(fold(text))
         words.append(String(text))
       }
     } else if lowered.hasPrefix("dir:") || lowered.hasPrefix("file:") {
@@ -146,16 +149,11 @@ func parse_query(_ query: String) -> ParsedQuery {
       let rest = token.drop { $0 != ":" }.dropFirst()
       if !rest.isEmpty { words.append(String(rest)) }
     } else if lowered.hasPrefix("in:") {
-      var value = String(token.dropFirst(3))
-      if value == "~" || value.hasPrefix("~/") {
-        value = NSHomeDirectory() + "/" + value.dropFirst(min(2, value.count))
-      }
-      value = value.replacingOccurrences(of: "/+", with: "/", options: .regularExpression)  // as paths have
-      let folded = Array(value.flatMap(fold_cluster))
+      let value = expand_path(token.dropFirst(3) + (token.dropFirst(3) == "~" ? "/" : ""))
       if value.hasPrefix("/") {
-        filter.prefixes.append(folded)
+        filter.prefixes.append(fold(value))
       } else if !value.isEmpty {
-        filter.parent_substrings.append(folded)
+        filter.parent_substrings.append(fold(value))
       }  // a bare in: (still being typed) filters nothing
     } else if lowered.hasPrefix("kind:") {
       let name = lowered.dropFirst(5)
@@ -169,7 +167,7 @@ func parse_query(_ query: String) -> ParsedQuery {
     } else if token.count > 1 && token.first == "." && !token.contains("/")
       && token.contains(where: { $0.isLetter || $0.isNumber })
     {
-      filter.extensions.append(Array(token.flatMap(fold_cluster)))
+      filter.extensions.append(fold(token))
     } else {
       words.append(token)
     }
@@ -179,66 +177,57 @@ func parse_query(_ query: String) -> ParsedQuery {
   return ParsedQuery(text: words.joined(separator: " "), filter: filter)
 }
 
-// End of needle matched at lower[pos...] before hi, skipping the 0 bytes fold_path pads NFD letters
-// with (folded "u\u{308}" is "ü" plus a 0), or nil.
-func padded_match(_ lower: UnsafePointer<UInt8>, _ pos: Int, _ hi: Int, _ needle: [UInt8]) -> Int? {
+// End of needle matched at lower[pos...] before hi (with `whole`, up to it), skipping the 0 bytes
+// fold_path pads NFD letters with (folded "u\u{308}" is "ü" plus a 0), or nil.
+@inline(__always) func padded_match(
+  _ lower: UnsafePointer<UInt8>, _ pos: Int, _ hi: Int, _ needle: some Collection<UInt8>, whole: Bool = false
+) -> Int? {
   var pos = pos
   for byte in needle {
     while pos < hi && lower[pos] == 0 { pos += 1 }
     if pos == hi || lower[pos] != byte { return nil }
     pos += 1
   }
-  return pos
+  while whole && pos < hi && lower[pos] == 0 { pos += 1 }
+  return whole && pos < hi ? nil : pos
 }
 
+// The path is lower[..<end], its name starts at base.
 @inline(__always) func filter_accepts(
-  _ filter: QueryFilter, lower: UnsafePointer<UInt8>, start: Int, base: Int, end: Int, is_dir: Bool
+  _ filter: QueryFilter, _ lower: UnsafePointer<UInt8>, base: Int, end: Int, is_dir: Bool
 ) -> Bool {
   if let want_dir = filter.want_dir, want_dir != is_dir { return false }
-  if !path_accepts(filter, lower, start, base, end) { return false }
+  if !path_accepts(filter, lower, base, end) { return false }
   // indexed: contains copies each filter, and those retains contend across threads (~30x slower)
-  for idx in filter.excluded.indices where path_accepts(filter.excluded[idx], lower, start, base, end) { return false }
+  for idx in filter.excluded.indices where path_accepts(filter.excluded[idx], lower, base, end) { return false }
   return true
 }
 
-@inline(__always) func path_accepts(
-  _ filter: QueryFilter, _ lower: UnsafePointer<UInt8>, _ start: Int, _ base: Int, _ end: Int
-) -> Bool {
+@inline(__always) func path_accepts(_ filter: QueryFilter, _ lower: UnsafePointer<UInt8>, _ base: Int, _ end: Int)
+  -> Bool
+{
   let accepted =
     (filter.extensions.isEmpty
       || filter.extensions.contains { $0.count <= end - base && memcmp(lower + end - $0.count, $0, $0.count) == 0 })
-    && filter.prefixes.allSatisfy { $0.count <= base - start && memcmp(lower + start, $0, $0.count) == 0 }
-    && filter.parent_substrings.allSatisfy { memmem(lower + start, base - start, $0, $0.count) != nil }
-    && filter.path_substrings.allSatisfy { memmem(lower + start, end - start, $0, $0.count) != nil }
-  return accepted
-    || memchr(lower + start, 0, end - start) != nil && padded_path_accepts(filter, lower, start, base, end)
+    && filter.prefixes.allSatisfy { $0.count <= base && memcmp(lower, $0, $0.count) == 0 }
+    && filter.parent_substrings.allSatisfy { memmem(lower, base, $0, $0.count) != nil }
+    && filter.path_substrings.allSatisfy { memmem(lower, end, $0, $0.count) != nil }
+  return accepted || memchr(lower, 0, end) != nil && padded_path_accepts(filter, lower, base, end)
 }
 
 // path_accepts for the ~0.5% of paths with NFD padding, comparing through it with padded_match.
-func padded_path_accepts(_ filter: QueryFilter, _ lower: UnsafePointer<UInt8>, _ start: Int, _ base: Int, _ end: Int)
-  -> Bool
-{
-  let ends_with = { (ext: [UInt8]) in
-    (base..<end).contains { pos in
-      padded_match(lower, pos, end, ext).map { stop in (stop..<end).allSatisfy { lower[$0] == 0 } } ?? false
-    }
-  }
+func padded_path_accepts(_ filter: QueryFilter, _ lower: UnsafePointer<UInt8>, _ base: Int, _ end: Int) -> Bool {
+  let ends_with = { (ext: [UInt8]) in (base..<end).contains { padded_match(lower, $0, end, ext, whole: true) != nil } }
+  let holds = { (needle: [UInt8], end: Int) in (0..<end).contains { padded_match(lower, $0, end, needle) != nil } }
   return (filter.extensions.isEmpty || filter.extensions.contains(where: ends_with))
-    && filter.prefixes.allSatisfy { padded_match(lower, start, base, $0) != nil }
-    && filter.parent_substrings.allSatisfy { needle in
-      (start..<base).contains { padded_match(lower, $0, base, needle) != nil }
-    }
-    && filter.path_substrings.allSatisfy { needle in
-      (start..<end).contains { padded_match(lower, $0, end, needle) != nil }
-    }
+    && filter.prefixes.allSatisfy { padded_match(lower, 0, base, $0) != nil }
+    && filter.parent_substrings.allSatisfy { holds($0, base) } && filter.path_substrings.allSatisfy { holds($0, end) }
 }
 
-// Age and size filters stat the path, so they run only on paths that pass everything else. Nil if
-// they reject it, else its rank for queries without words: newer (with mod:) or larger is higher.
-func stat_rank(_ filter: QueryFilter, path: UnsafePointer<CChar>, now: Double) -> Int32? {
-  var info = stat()
-  if lstat(path, &info) != 0 { return nil }
-  let size = Double(info.st_size), age = now - Double(info.st_mtimespec.tv_sec)
+// Nil if the age and size filters reject it, else its rank for queries without words: newer (with mod:)
+// or larger is higher.
+func stat_rank(_ filter: QueryFilter, _ stat: FileStat, now: Double) -> Int32? {
+  let size = Double(stat.size), age = now - Double(stat.modified)
   if let max_age = filter.max_age, age > max_age { return nil }
   if size < filter.min_size ?? 0 || size > filter.max_size ?? .infinity { return nil }
   // within ±2e9 seconds (dates past 2033 or before 1906), leaving room for the bonuses added later
@@ -263,42 +252,32 @@ struct Hit { let idx: Int32; let score: Int32; let length: Int32 }
   return lhs.idx < rhs.idx
 }
 
-// The worst-ranked hit stays at the root.
-@inline(__always) func heap_push(_ heap: inout [Hit], _ hit: Hit) {
-  heap.append(hit)
-  var child = heap.count - 1
-  while child > 0 {
-    let parent = (child - 1) / 2
-    if !ranks_before(heap[parent], heap[child]) { break }
-    heap.swapAt(parent, child)
-    child = parent
-  }
-}
-
-@inline(__always) func heap_replace_worst(_ heap: inout [Hit], _ hit: Hit) {
-  heap[0] = hit
-  var parent = 0
-  while true {
-    var worst = parent
-    let left = 2 * parent + 1, right = left + 1
-    if left < heap.count && ranks_before(heap[worst], heap[left]) { worst = left }
-    if right < heap.count && ranks_before(heap[worst], heap[right]) { worst = right }
-    if worst == parent { return }
-    heap.swapAt(parent, worst)
-    parent = worst
-  }
-}
-
+// Keeps the best `keep` hits, the worst of them at the root.
 @inline(__always) func heap_keep(_ heap: inout [Hit], _ hit: Hit, best keep: Int) {
   if heap.count < keep {
-    heap_push(&heap, hit)
+    heap.append(hit)
+    var child = heap.count - 1
+    while child > 0 && ranks_before(heap[(child - 1) / 2], heap[child]) {
+      heap.swapAt((child - 1) / 2, child)
+      child = (child - 1) / 2
+    }
   } else if ranks_before(hit, heap[0]) {
-    heap_replace_worst(&heap, hit)
+    heap[0] = hit
+    var parent = 0
+    while true {
+      var worst = parent
+      for child in 2 * parent + 1..<2 * parent + 3 where child < heap.count && ranks_before(heap[worst], heap[child]) {
+        worst = child
+      }
+      if worst == parent { return }
+      heap.swapAt(parent, worst)
+      parent = worst
+    }
   }
 }
 
 func query_terms(_ query: String) -> [[UInt8]] {
-  query.split(whereSeparator: \.isWhitespace).map { Array($0.flatMap(fold_cluster).prefix(64)) }
+  query.split(whereSeparator: \.isWhitespace).map { Array(fold($0).prefix(64)) }
 }
 
 @inline(__always) func is_separator(_ byte: UInt8) -> Bool {
@@ -308,12 +287,12 @@ func query_terms(_ query: String) -> [[UInt8]] {
 // Nil if the term is not a subsequence of the path. Matching runs right to left so letters land in the
 // file name rather than parent folders.
 @inline(__always) func score_term(
-  _ term: UnsafeBufferPointer<UInt8>, lower: UnsafePointer<UInt8>, orig: UnsafePointer<UInt8>,
-  start: Int, end: Int, base: Int, positions: UnsafeMutablePointer<Int>
+  _ term: UnsafeBufferPointer<UInt8>, _ path: Scratch, end: Int, positions: UnsafeMutablePointer<Int>
 ) -> Int32? {
+  let lower = path.lower, orig = path.orig, base = path.base
   var term_idx = term.count - 1
   var pos = end - 1
-  while pos >= start && term_idx >= 0 {
+  while pos >= 0 && term_idx >= 0 {
     if lower[pos] == term[term_idx] {
       positions[term_idx] = pos
       term_idx -= 1
@@ -335,7 +314,7 @@ func query_terms(_ query: String) -> [[UInt8]] {
   for term_pos in 0..<term.count {
     let match_pos = positions[term_pos]
     score += 10
-    if match_pos == start || is_separator(lower[match_pos - 1]) {
+    if match_pos == 0 || is_separator(lower[match_pos - 1]) {
       score += 25
     } else if orig[match_pos] &- 65 < 26 && orig[match_pos - 1] &- 97 < 26 {
       score += 20  // camelCase boundary
@@ -349,42 +328,26 @@ func query_terms(_ query: String) -> [[UInt8]] {
   }
   if positions[0] >= base { score += 40 }
 
-  // contiguous substring of the file name, skipping the padding of folded letters
-  var offset = base
-  while offset + term.count <= end {
-    var pos = offset, term_pos = 0
-    while term_pos < term.count && pos < end {
-      let byte = lower[pos]
-      if byte == term[term_pos] { term_pos += 1 } else if byte != 0 || term_pos == 0 { break }
-      pos += 1
-    }
-    if term_pos == term.count {
-      while pos < end && lower[pos] == 0 { pos += 1 }
-      score += offset == base ? 90 : 60
-      if offset == base && pos == end { score += 50 }  // exact file name
-      break
-    }
-    offset += 1
+  for offset in base..<max(base, end - term.count + 1) where lower[offset] == term[0] {
+    if padded_match(lower, offset, end, term) == nil { continue }
+    score += offset > base ? 60 : padded_match(lower, base, end, term, whole: true) == nil ? 90 : 140  // exact name
+    break
   }
   return Int32(score)
 }
 
-// Hidden and Library paths get none: logs and app state change constantly without the user touching
-// them.
-func recency_bonus(_ index: PathIndex, _ idx: Int, now: TimeInterval) -> Int32 {
-  if index.entries[idx].flags & (flag_hidden | flag_library) != 0 { return 0 }
-  var info = stat()
-  if lstat(index.path(idx), &info) != 0 { return 0 }
-  let age = now - TimeInterval(info.st_mtimespec.tv_sec)
-  if age < 0 { return 0 }  // future mtimes (bad clocks, archives) are not recent
-  return age < 86400 ? 30 : age < 7 * 86400 ? 20 : age < 30 * 86400 ? 10 : 0
-}
-
-// Lifts git repositories above same-name folders, even ones modified more recently (recency adds at most
-// 30). index.sh skips .git, so this checks live.
-func project_bonus(_ index: PathIndex, _ idx: Int) -> Int32 {
-  var info = stat()
-  return index.is_dir(idx) && lstat(index.path(idx) + "/.git", &info) == 0 ? 35 : 0
+// Up to recency_max for a recent change and project_max for a git repository, to lift it above same-name
+// folders modified more recently (index.sh skips .git, so this checks live). Hidden and Library paths
+// get no recency: logs and app state change constantly without the user touching them.
+func live_bonus(_ index: PathIndex, _ idx: Int, now: TimeInterval) -> Int32 {
+  let entry = index.entries[idx]
+  let project = entry.is_dir && file_info(index.path(idx) + "/.git") != nil ? project_max : 0
+  guard entry.flags & (flag_hidden | flag_library) == 0,
+    let stat = index.known_stat(idx, now: now) ?? FileStat(index.path(idx))
+  else { return project }
+  let days = (now - Double(stat.modified)) / 86400
+  if days < 0 { return project }  // future mtimes (bad clocks, archives) are not recent
+  return project + (days < 1 ? recency_max : days < 7 ? 20 : days < 30 ? 10 : 0)
 }
 
 struct SearchResult {
@@ -398,6 +361,11 @@ struct Matches {
   init(_ bits: [UInt64]) { (self.bits, count) = (bits, bits.reduce(0) { $0 + $1.nonzeroBitCount }) }
 }
 
+let n_lstat_threads = 6  // it contends in the kernel: more only take more CPU time
+
+// What the re-rank of the best hits adds at most.
+let recency_max: Int32 = 30, project_max: Int32 = 35, bonus_max = recency_max + project_max
+
 // Nil if a newer search started meanwhile. `candidates` are an earlier query's matches that contain all
 // of this one's (see NarrowingSearch).
 func search(
@@ -409,116 +377,112 @@ func search(
   }
   let has_filter = !filter.is_empty
   let by_stat = terms.isEmpty && filter.needs_stat  // newest or largest first, see stat_rank
-  let query_mask = terms.joined().reduce(live_bit) { $0 | char_bits[Int($1)] }
-  // candidates for the recency and project re-rank: broad searches (.pdf, kind:image) tie thousands
-  let keep = max(limit, 10000)
+  let query_mask = char_mask(terms.joined())
   let n_words = (index.count + 63) / 64  // of 64 entries each, as in Matches
-  // lstat contends in the kernel: more than 10 at once take twice the CPU time and are no faster
-  let n_chunks = max(1, min(filter.needs_stat ? 10 : 256, (candidates?.count ?? index.count) / 2048))
-  var chunk_hits = [[Hit]](repeating: [], count: n_chunks)
-  var matches = [UInt64](repeating: 0, count: n_words)
+  let n_chunks = max(1, min(filter.needs_stat ? n_lstat_threads : 256, (candidates?.count ?? index.count) / 2048))
   let term_bufs = terms.map { term in
     let ptr = UnsafeMutableBufferPointer<UInt8>.allocate(capacity: term.count)
     _ = ptr.initialize(from: term)
     return UnsafeBufferPointer(ptr)
   }
   defer { term_bufs.forEach { $0.deallocate() } }
-  let bonus = boosts?.bonus ?? []
-  let now = Date().timeIntervalSince1970
-
-  let entries = index.entries
+  let entries = index.entries, bonus = boosts?.bonus ?? [], now = Date().timeIntervalSince1970
   // the last word's bits past the last entry stay out
   let all = candidates?.bits ?? (0..<n_words).map { ~0 >> UInt64(max(0, ($0 + 1) * 64 - index.count)) }
-  all.withUnsafeBufferPointer { all in
-    chunk_hits.withUnsafeMutableBufferPointer { out_hits in
-      matches.withUnsafeMutableBufferPointer { out_matches in
-        DispatchQueue.concurrentPerform(iterations: n_chunks) { chunk in
-          let positions = UnsafeMutablePointer<Int>.allocate(capacity: 64)
-          defer { positions.deallocate() }
-          let scratch = Scratch(index)
-          var hits: [Hit] = []
-          for word in n_words * chunk / n_chunks..<n_words * (chunk + 1) / n_chunks {
-            if word & 63 == 0 && generation.current() != gen { return }
-            var left = all[word]
-            next_path: while left != 0 {
-              let bit = left.trailingZeroBitCount, path_idx = word * 64 + bit
-              left &= left - 1
-              let entry = entries[path_idx]
-              if entry.mask & query_mask != query_mask { continue }
-              let end = index.load(entry, into: scratch), base = scratch.base
-              if has_filter
-                && !filter_accepts(filter, lower: scratch.lower, start: 0, base: base, end: end, is_dir: entry.is_dir)
-              {
-                continue
-              }
-              var total: Int32 = 0
-              for term in term_bufs {
-                guard
-                  let term_score = score_term(
-                    term, lower: scratch.lower, orig: scratch.orig, start: 0, end: end, base: base,
-                    positions: positions)
-                else { continue next_path }
-                total += term_score
-              }
-              if filter.needs_stat {
-                scratch.orig[end] = 0
-                let c_path = UnsafeRawPointer(scratch.orig).assumingMemoryBound(to: CChar.self)
-                guard let rank = stat_rank(filter, path: c_path, now: now) else { continue }
-                if by_stat { total = rank }
-              }
-              out_matches[word] |= 1 << UInt64(bit)
-              // tens of points: next to a stat rank (seconds, or 1e6 per size doubling) these only break ties
-              total -= Int32(end / 10)  // prefer shorter, shallower paths
-              if entry.flags & flag_app != 0 { total += 40 }
-              if entry.flags & flag_installed != 0 { total += 40 }
-              if entry.flags & flag_hidden != 0 { total -= 25 }
-              if entry.flags & flag_library != 0 { total -= 20 }
-              if !bonus.isEmpty { total += Int32(bonus[path_idx]) }
-              heap_keep(&hits, Hit(idx: Int32(path_idx), score: total, length: Int32(end)), best: keep)
-            }
-          }
-          out_hits[chunk] = hits
+
+  // Merged as each chunk ends. `floor` is the score of the last of the `limit` best hits so far: later chunks
+  // drop what no re-rank can lift to it, or a broad search would merge up to a million hits on one thread.
+  let lock = NSLock()
+  var matches = [UInt64](repeating: 0, count: n_words), floor = Int32.min
+  var top: [Hit] = [], near: [Hit] = []
+  DispatchQueue.concurrentPerform(iterations: n_chunks) { chunk in
+    let words = n_words * chunk / n_chunks..<n_words * (chunk + 1) / n_chunks
+    let positions = UnsafeMutablePointer<Int>.allocate(capacity: 64)
+    defer { positions.deallocate() }
+    let scratch = Scratch(index), chunk_floor = lock.withLock { floor }
+    var hits: [Hit] = [], found = [UInt64](repeating: 0, count: words.count)
+    for word in words {
+      if word & 63 == 0 && generation.current() != gen { return }
+      var left = all[word]
+      next_path: while left != 0 {
+        let bit = left.trailingZeroBitCount, path_idx = word * 64 + bit
+        left &= left - 1
+        let entry = entries[path_idx]
+        if entry.mask & query_mask != query_mask { continue }
+        let end = index.load(entry, into: scratch), base = scratch.base
+        if has_filter && !filter_accepts(filter, scratch.lower, base: base, end: end, is_dir: entry.is_dir) { continue }
+        var total: Int32 = 0
+        for term in term_bufs {
+          guard let score = score_term(term, scratch, end: end, positions: positions) else { continue next_path }
+          total += score
+        }
+        if filter.needs_stat {
+          // last, as it may have to ask the disk
+          guard let stat = index.known_stat(path_idx, now: now) ?? FileStat(scratch.c_path(end)),
+            let rank = stat_rank(filter, stat, now: now)
+          else { continue }
+          if by_stat { total = rank }
+        }
+        found[word - words.lowerBound] |= 1 << UInt64(bit)
+        // tens of points: next to a stat rank (seconds, or 1e6 per size doubling) these only break ties
+        total -= Int32(end / 10)  // prefer shorter, shallower paths
+        if entry.flags & flag_app != 0 { total += 40 }
+        if entry.flags & flag_installed != 0 { total += 40 }
+        if entry.flags & flag_hidden != 0 { total -= 25 }
+        if entry.flags & flag_library != 0 { total -= 20 }
+        if !bonus.isEmpty { total += Int32(bonus[path_idx]) }
+        if total + bonus_max >= chunk_floor {
+          hits.append(Hit(idx: Int32(path_idx), score: total, length: Int32(end)))
         }
       }
     }
-  }
-  if generation.current() != gen { return nil }
-  var best: [Hit] = []
-  for hit in chunk_hits.joined() { heap_keep(&best, hit, best: keep) }
-  best.sort(by: ranks_before)
-  // recency adds at most 30 and a project 35, so only hits that close to the last row can reach it
-  let last_score = best.prefix(limit).last?.score ?? 0
-  best.removeAll { $0.score + (entries[Int($0.idx)].is_dir ? 65 : 30) < last_score }
-  best.withUnsafeMutableBufferPointer { best in
-    let n_parts = min(10, best.count)  // lstat gains nothing from more threads
-    DispatchQueue.concurrentPerform(iterations: n_parts) { part in
-      for pos in stride(from: part, to: best.count, by: n_parts) {
-        let hit = best[pos], idx = Int(hit.idx)
-        let bonus = recency_bonus(index, idx, now: now) + project_bonus(index, idx)
-        best[pos] = Hit(idx: hit.idx, score: hit.score + bonus, length: hit.length)
-      }
+    lock.withLock {
+      matches.replaceSubrange(words, with: found)
+      for hit in hits { heap_keep(&top, hit, best: limit) }
+      if top.count == limit { floor = top[0].score }
+      near += hits.lazy.filter { $0.score + bonus_max >= floor }
     }
   }
-  return SearchResult(
-    hits: Array(best.sorted(by: ranks_before).prefix(limit)),
-    matches: Matches(matches))
+  if generation.current() != gen { return nil }
+  // broad searches (.pdf, kind:image) tie thousands, so cap how many get an lstat
+  var best: [Hit] = []
+  for hit in near where hit.score + bonus_max >= floor {
+    heap_keep(&best, hit, best: max(limit, 10000))
+  }
+  best.sort(by: ranks_before)
+  // best first and in batches, as fresh files in one batch often leave the rest no chance
+  top = []
+  for start in stride(from: 0, to: best.count, by: 512) {
+    if generation.current() != gen { return nil }
+    let batch = best[start..<min(start + 512, best.count)].filter { hit in
+      let most = hit.score + recency_max + (entries[Int(hit.idx)].is_dir ? project_max : 0)
+      return most >= floor
+        && (top.count < limit || ranks_before(Hit(idx: hit.idx, score: most, length: hit.length), top[0]))
+    }
+    DispatchQueue.concurrentPerform(iterations: min(n_lstat_threads, batch.count)) { part in
+      let ranked = stride(from: part, to: batch.count, by: n_lstat_threads).map { pos in
+        let hit = batch[pos], bonus = live_bonus(index, Int(hit.idx), now: now)
+        return Hit(idx: hit.idx, score: hit.score + bonus, length: hit.length)
+      }
+      lock.withLock { for hit in ranked { heap_keep(&top, hit, best: limit) } }
+    }
+  }
+  return SearchResult(hits: top.sorted(by: ranks_before), matches: Matches(matches))
 }
 
 // Pasted paths match like filters (ignoring case and NFD padding), so "/applications" pins
 // /Applications.
 func pin_pasted_path(_ query: String, _ index: PathIndex, _ hits: [Hit], limit: Int) -> [Hit] {
-  var path = query.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "\\ ", with: " ")
-  if path == "~" || path.hasPrefix("~/") { path = NSHomeDirectory() + path.dropFirst() }
-  while path.count > 1 && path.hasSuffix("/") { path.removeLast() }
+  let text = query.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "\\ ", with: " ")
+  let path = trim_slash(expand_path(text))
   guard path.hasPrefix("/") else { return hits }
-  let target = Array(path.flatMap(fold_cluster))
-  let scratch = Scratch(index), lower = scratch.lower
-  let mask = target.reduce(live_bit) { $0 | char_bits[Int($1)] }
+  let target = fold(path), scratch = Scratch(index), lower = scratch.lower
+  let mask = char_mask(target)
   let found = index.entries.firstIndex { entry in
     if entry.mask & mask != mask { return false }
     let end = index.load(entry, into: scratch)
     return end >= target.count && lower[1] == target[min(1, target.count - 1)]
-      && padded_match(lower, 0, end, target).map { stop in (stop..<end).allSatisfy { lower[$0] == 0 } } == true
+      && padded_match(lower, 0, end, target, whole: true) != nil
   }
   guard let found else { return hits }
   return [Hit(idx: Int32(found), score: 0, length: 0)] + hits.filter { $0.idx != found }.prefix(limit - 1)
@@ -533,10 +497,7 @@ func match_offsets(_ index: PathIndex, idx: Int, query: String) -> Set<Int> {
   defer { positions.deallocate() }
   for term in query_terms(query) {
     term.withUnsafeBufferPointer { term_buf in
-      if score_term(
-        term_buf, lower: scratch.lower, orig: scratch.orig, start: 0, end: end, base: scratch.base,
-        positions: positions) != nil
-      {
+      if score_term(term_buf, scratch, end: end, positions: positions) != nil {
         offsets.formUnion((0..<term.count).map { positions[$0] })
       }
     }
@@ -608,10 +569,7 @@ func frecency_bonus(_ usage: Usage, now: TimeInterval) -> Int16 {
 func load_usage(_ path: String) throws -> [String: Usage] {
   if !FileManager.default.fileExists(atPath: path) { return [:] }
   let usage = try JSONDecoder().decode([String: Usage].self, from: Data(contentsOf: URL(fileURLWithPath: path)))
-  return usage.filter { path, _ in
-    var info = stat()
-    return lstat(path, &info) == 0
-  }
+  return usage.filter { path, _ in file_info(path) != nil }
 }
 
 func save_usage(_ usage: [String: Usage], to path: String) throws {
@@ -652,9 +610,7 @@ func make_boosts(_ index: PathIndex, usage: [String: Usage], now: TimeInterval) 
     bonus[idx] = frecency_bonus(usage, now: now)
     opened.append((Int32(idx), usage.last))
   }
-  let recent = opened.sorted { $0.last > $1.last }.lazy.map(\.idx).filter { idx in
-    var info = stat()
-    return lstat(index.path(Int(idx)), &info) == 0
-  }.prefix(max_recent).map { Hit(idx: $0, score: 0, length: 0) }
+  let recent = opened.sorted { $0.last > $1.last }.lazy.map(\.idx).filter { file_info(index.path(Int($0))) != nil }
+    .prefix(max_recent).map { Hit(idx: $0, score: 0, length: 0) }
   return Boosts(bonus: bonus, recent: Array(recent))
 }

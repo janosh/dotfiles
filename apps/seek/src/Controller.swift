@@ -4,6 +4,23 @@ import Contacts
 import Quartz
 import UniformTypeIdentifiers
 
+let max_results = 100
+let preview_width: CGFloat = 420
+let quick_look_animation_seconds = 0.4
+
+extension Hotkey {
+  enum Action: UInt32 { case toggle = 1, fill }
+
+  func register(_ action: Action) -> EventHotKeyRef? {
+    let identifier = EventHotKeyID(signature: 0x7365_656B, id: action.rawValue)  // "seek"
+    var ref: EventHotKeyRef?
+    guard RegisterEventHotKey(code, modifiers, identifier, GetApplicationEventTarget(), 0, &ref) == noErr else {
+      return nil
+    }
+    return ref
+  }
+}
+
 // === Draggable results table ===
 
 // Rows drag out as files (copy into other apps). The panel floats above all windows and would
@@ -54,10 +71,17 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
   var snippets: [String: String] = [:]  // content hit -> its matching line ("" while loading or none)
   var counting: Set<String> = []  // folders whose item count is loading
   var type_icons: [String: NSImage] = [:]
-  var hotkey_ref: EventHotKeyRef?
+  private var registered: (key: Hotkey, ref: EventHotKeyRef)?
+  var hotkey_error: String?
+  var config = SeekConfig()
+  var config_path = SeekConfig.path
+  var config_watch: ConfigWatch?
+  var config_error: String?
   lazy var settings_window = SettingsWindow(controller: self)
   var on_status: (() -> Void)?  // keeps the Settings window current while it is open
   var answer: Answer?
+  var auth_active = false
+  lazy var brave_overlay = BraveOverlay(self)
   var contacts: [FoldedContact] = []
   var contact_photo: (id: String, image: NSImage?)?  // the latest matched contact's, nil without one
   var settings_topics: [SettingsTopic] = []
@@ -87,10 +111,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
     panel.alphaValue = 1
     build_menu()
     install_hotkey_handler()
-    if !register_hotkey(stored_hotkey) {
-      open_settings()
-      settings_window.stop_recording()  // retries and explains
-    }
+    watch_config()
+    brave_overlay.start()
+    if !register_hotkey(config.hotkey) { open_settings() }
     load_usage_store()
     refresh_contacts()
     DispatchQueue.global(qos: .utility).async {
@@ -160,7 +183,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
     scroll.drawsBackground = false
     scroll.hasVerticalScroller = true
 
-    status.font = status_font
+    status.font = subtitle_font
     status.textColor = .tertiaryLabelColor
 
     preview.isHidden = true
@@ -231,24 +254,39 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
     var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
     InstallEventHandler(
       GetApplicationEventTarget(),
-      { _, _, user_data in
+      { _, event, user_data in
         let controller = Unmanaged<Controller>.fromOpaque(user_data!).takeUnretainedValue()
-        DispatchQueue.main.async { controller.toggle() }
+        var hotkey = EventHotKeyID()
+        guard
+          GetEventParameter(
+            event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+            nil, MemoryLayout<EventHotKeyID>.size, nil, &hotkey) == noErr,
+          let action = Hotkey.Action(rawValue: hotkey.id)
+        else { return OSStatus(eventNotHandledErr) }
+        DispatchQueue.main.async {
+          if action == .fill { controller.brave_overlay.choose() } else { controller.toggle() }
+        }
         return noErr
       }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), nil)
   }
 
-  // False, with none registered, if another app holds this hotkey.
+  // Keep the working shortcut if another app owns a newly edited one.
+  @discardableResult
   func register_hotkey(_ hotkey: Hotkey) -> Bool {
+    hotkey_error = nil
+    if registered?.key.code == hotkey.code && registered?.key.modifiers == hotkey.modifiers { return true }
+    guard let replacement = hotkey.register(.toggle) else {
+      hotkey_error = "Another app uses \(hotkey.label). Record another shortcut."
+      return false
+    }
     unregister_hotkey()
-    let hotkey_id = EventHotKeyID(signature: OSType(0x7365_656B), id: 1)  // "seek"
-    return RegisterEventHotKey(hotkey.code, hotkey.modifiers, hotkey_id, GetApplicationEventTarget(), 0, &hotkey_ref)
-      == noErr
+    registered = (hotkey, replacement)
+    return true
   }
 
   func unregister_hotkey() {
-    if let hotkey_ref { UnregisterEventHotKey(hotkey_ref) }
-    hotkey_ref = nil
+    if let registered { UnregisterEventHotKey(registered.ref) }
+    registered = nil
   }
 
   // Menu items act only while the panel or Quick Look is in front, never on hidden results from Settings,
@@ -277,6 +315,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
   }
 
   func show() {
+    brave_overlay.hide()
     let mouse = NSEvent.mouseLocation
     let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
     guard let frame = screen?.visibleFrame else { return }  // no display connected
@@ -318,11 +357,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
     panel.orderOut(nil)
     preview.previewItem = nil  // stop playing media
     if let folder_scan {  // can hold as many paths as the index: keep it only to reopen soon
-      DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [self] in
-        if !panel.isVisible && self.folder_scan === folder_scan {
-          folder_scan.process?.terminate()
-          self.folder_scan = nil
-        }
+      after(60) { [self] in
+        if !panel.isVisible && self.folder_scan === folder_scan { stop_folder_scan() }
       }
     }
     // rows outlive reloads, and a hidden panel may never get the mouse-exited event
@@ -382,9 +418,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
     quick_look_pending = nil
     let wait = quick_look_settles_at.timeIntervalSinceNow
     if wait > 0 {
-      let work = DispatchWorkItem { [self] in set_quick_look(quick_look_wanted) }
-      quick_look_pending = work
-      DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: work)
+      quick_look_pending = after(wait) { [self] in set_quick_look(quick_look_wanted) }
       return
     }
     if quick_look_wanted == quick_look_visible { return }
@@ -451,13 +485,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
       parts.append("\(index.n_live.formatted()) paths")
     }
     if indexer.scan != nil { parts.append("re-indexing…") }
-    if let failure = indexer.failure { parts.append(failure) }
-    if let usage_error { parts.append(usage_error) }
-    if showing_recents && !results.isEmpty {
-      parts.append("recently opened")
-    }
-    if let content_error { parts.append(content_error) }
-    parts.append("⌘/ help")
+    let recents = showing_recents && !results.isEmpty ? "recently opened" : nil
+    parts += [indexer.failure, usage_error, config_error, hotkey_error, recents, content_error, "⌘/ help"]
+      .compactMap { $0 }
     status.stringValue = parts.joined(separator: "  ·  ")
     on_status?()
   }
@@ -514,7 +544,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
     results_index = index
     results_query = query
     self.match_count = match_count
-    answer = make_answer(query, contacts: contacts, settings_topics: settings_topics)
+    answer =
+      AuthCommand.panel(query, profiles: config.ssh)?.answer
+      ?? make_answer(query, contacts: contacts, settings_topics: settings_topics)
     reload_rows()
     let kept_row = kept_answer ? answer_row : (0..<n_rows).first { kept_path != nil && results_path($0) == kept_path }
     if n_rows > 0 {
@@ -531,30 +563,21 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
       set_help(false)  // arrows, Enter and Esc first close help rather than act on hidden results
       return true
     }
-    if selector == #selector(NSResponder.moveDown(_:)) {
-      move_selection(1)
-    } else if selector == #selector(NSResponder.moveUp(_:)) {
-      if !recall_query() { move_selection(-1) }
-    } else if selector == #selector(NSResponder.moveDownAndModifySelection(_:)) {
-      extend_selection(1)
-    } else if selector == #selector(NSResponder.moveUpAndModifySelection(_:)) {
-      extend_selection(-1)
-    } else if selector == #selector(NSResponder.deleteToBeginningOfLine(_:)) {
-      trash_selected()  // Cmd+Backspace, here rather than a menu key so it stays line delete in Settings
-    } else if selector == #selector(NSResponder.deleteWordBackward(_:)) {
-      forget_selected()
-    } else if selector == #selector(NSResponder.insertTab(_:)) {
-      drill_in()
-    } else if selector == #selector(NSResponder.insertBacktab(_:)) {
-      drill_up()
-    } else if selector == #selector(NSResponder.insertNewline(_:)) {
-      open_selected()  // Cmd+Enter is the Reveal in Finder menu item
-    } else if selector == #selector(NSResponder.cancelOperation(_:)) {
-      escape()
-    } else {
-      return false
-    }
-    return true
+    let actions: [Selector: () -> Void] = [
+      #selector(NSResponder.moveDown): { self.move_selection(1) },
+      #selector(NSResponder.moveUp): { if !self.recall_query() { self.move_selection(-1) } },
+      #selector(NSResponder.moveDownAndModifySelection): { self.extend_selection(1) },
+      #selector(NSResponder.moveUpAndModifySelection): { self.extend_selection(-1) },
+      // Cmd+Backspace, here rather than a menu key so it stays line delete in Settings
+      #selector(NSResponder.deleteToBeginningOfLine): trash_selected,
+      #selector(NSResponder.deleteWordBackward): forget_selected,
+      #selector(NSResponder.insertTab): drill_in,
+      #selector(NSResponder.insertBacktab): drill_up,
+      #selector(NSResponder.insertNewline): open_selected,  // Cmd+Enter is the Reveal in Finder menu item
+      #selector(NSResponder.cancelOperation): escape,
+    ]
+    actions[selector]?()
+    return actions[selector] != nil
   }
 
   func move_selection(_ delta: Int) {
@@ -597,13 +620,16 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
     if table.clickedRow >= 0 && !extending { open_selected() }
   }
 
-  var query_history: [String] { settings.stringArray(forKey: "query_history") ?? [] }
+  var history_store = UserDefaults.standard
+  var query_history: [String] { history_store.stringArray(forKey: "query_history") ?? [] }
 
   func remember_query(_ query: String) {
     let query = query.trimmingCharacters(in: .whitespaces)
-    if query.isEmpty { return }
+    guard let first = query.split(maxSplits: 1, whereSeparator: \.isWhitespace).first,
+      first != "otp", first != "ssh"
+    else { return }
     let history = [query] + query_history.filter { $0 != query }
-    settings.set(Array(history.prefix(30)), forKey: "query_history")
+    history_store.set(Array(history.prefix(30)), forKey: "query_history")
   }
 
   // Up in an empty field recalls the latest query; Up again at the top row, before typing, the one before.
@@ -667,11 +693,15 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
   }
 
   @objc func copy_answer() {
-    guard let answer else { return }
+    guard let answer, answer.auth == nil else { return }
     copy_to_pasteboard([answer.copy as NSString], shown: answer.copy)
   }
 
   @objc func open_answer() {
+    if let command = answer?.auth {
+      guard results_query == field.stringValue else { return }
+      return perform_auth(command)
+    }
     guard let url = answer?.open else { return copy_answer() }
     hide()
     NSWorkspace.shared.open(url)
@@ -757,8 +787,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
   // In the editor from Settings (folders open as a project in Zed, a workspace in VS Code). Going
   // through LaunchServices brings it forward although Seek is not the active app.
   @objc func open_in_editor() {
-    guard let editor = NSWorkspace.shared.urlForApplication(withBundleIdentifier: editor_id) else {
-      status.stringValue = "\(editor_id) is not installed, pick an editor in Settings (⌘,)"
+    guard let editor = NSWorkspace.shared.urlForApplication(withBundleIdentifier: config.editor) else {
+      status.stringValue = "\(config.editor) is not installed, pick an editor in Settings (⌘,)"
       return
     }
     let urls = take_selected()
@@ -879,10 +909,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
     cell.title.attributedStringValue = highlighted(
       path_bytes, base, end, offsets: offsets, normal: title_style, highlight: title_match_style)
     let parent_end = max(1, base - 1)
-    let parent_bytes = path_bytes[..<parent_end]
-    let in_home =
-      parent_bytes.starts(with: home_bytes)
-      && (parent_bytes.count == home_bytes.count || path_bytes[home_bytes.count] == 47)
+    let in_home = (path_bytes[..<parent_end] + [47]).starts(with: home_bytes + [47])
     cell.subtitle.attributedStringValue = highlighted(
       path_bytes, in_home ? home_bytes.count : 0, parent_end, offsets: offsets,
       prefix: in_home ? "~" : "", normal: subtitle_style, highlight: subtitle_match_style)
@@ -935,16 +962,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
       return
     }
     let type_key = is_dir ? "/" : (path as NSString).pathExtension.lowercased()
-    if let type_icon = type_icons[type_key] {
-      cell.icon.image = type_icon
-    } else {
-      let type_icon =
-        is_dir
-        ? NSWorkspace.shared.icon(for: .folder)
-        : NSWorkspace.shared.icon(for: UTType(filenameExtension: type_key) ?? .data)
-      type_icons[type_key] = type_icon
-      cell.icon.image = type_icon
-    }
+    let type_icon =
+      type_icons[type_key]
+      ?? NSWorkspace.shared.icon(for: is_dir ? .folder : UTType(filenameExtension: type_key) ?? .data)
+    type_icons[type_key] = type_icon
+    cell.icon.image = type_icon
     DispatchQueue.global(qos: .userInitiated).async {
       let image = NSWorkspace.shared.icon(forFile: path)
       _ = image.cgImage(forProposedRect: nil, context: nil, hints: nil)  // decode off the main thread
@@ -1000,10 +1022,10 @@ extension Controller {
   func clear_recents() {
     if usage_error != nil { return update_status() }  // keep the history too while usage can't be saved
     let history = query_history
-    settings.removeObject(forKey: "query_history")
+    history_store.removeObject(forKey: "query_history")
     recall_pos = nil
-    panel.undoManager?.registerUndo(withTarget: self) { _ in
-      settings.set(history, forKey: "query_history")
+    panel.undoManager?.registerUndo(withTarget: self) { controller in
+      controller.history_store.set(history, forKey: "query_history")
     }
     replace_usage([:], done: "Cleared recents and search history")
   }
@@ -1048,14 +1070,11 @@ extension Controller {
   // mdfind runs off the main thread. A newer query terminates it (run_search) and bumps the
   // generation, so stale results are dropped.
   func run_content_search(_ query: String, words: [Substring], gen: Int) {
-    let nothing = PathIndex(bytes: [])
-    if words.isEmpty { return show_content_results(nothing, query: query) }
+    if words.isEmpty { return show_content_results(.success(PathIndex(bytes: [])), query: query) }
     let process: Process
-    do {
-      process = try launch_content_search(words)
-    } catch {
-      content_error = "cannot run mdfind: \(error.localizedDescription)"
-      return show_content_results(nothing, query: query)
+    do { process = try launch_content_search(words) } catch {
+      let error = SeekError(description: "cannot run mdfind: \(error.localizedDescription)")
+      return show_content_results(.failure(error), query: query)
     }
     content_process = process
     DispatchQueue.global(qos: .userInitiated).async {
@@ -1063,19 +1082,16 @@ extension Controller {
       DispatchQueue.main.async {
         guard self.generation.current() == gen else { return }
         self.content_process = nil
-        do {
-          self.show_content_results(try outcome.get(), query: query)
-        } catch {
-          self.content_error = "\(error)"
-          self.show_content_results(nothing, query: query)
-        }
+        self.show_content_results(outcome, query: query)
       }
     }
   }
 
   // Content hits are rows 0..<n of their own small PathIndex, so selected_path and the cells work
   // unchanged.
-  func show_content_results(_ found: PathIndex, query: String) {
+  func show_content_results(_ outcome: Result<PathIndex, Error>, query: String) {
+    if case .failure(let error) = outcome { content_error = "\(error)" }
+    let found = (try? outcome.get()) ?? PathIndex(bytes: [])
     let hits = (0..<found.count).map { Hit(idx: Int32($0), score: 0, length: 0) }
     show_results(hits, in: found, query: query, match_count: found.count)
   }
@@ -1091,19 +1107,18 @@ extension Controller {
   // Keeps, starts or drops the scan for the query's deepest in: folder (see FolderScan.serves).
   func folder_scan_for(_ query: String) -> FolderScan? {
     let folder = content_words(query) == nil ? deepest_in_folder(query) : nil
-    let filter = WatchFilter(exclude_lines, drives: indexer.drives, index: index)
+    let filter = WatchFilter(config.index_excludes, drives: indexer.drives, index: index)
     let wanted = folder.map { needs_scan($0, filter) } ?? false
     if let scan = folder_scan, let folder, scan.serves(folder, wanted: wanted) { return scan }
-    folder_scan?.process?.terminate()
-    folder_scan = nil
+    stop_folder_scan()
     guard wanted, let folder else { return nil }
     let scan = FolderScan(root: folder)
     folder_scan = scan
     // typing on into a subfolder drops this scan, so start it only after a pause
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [self] in
+    after(0.15) { [self] in
       guard folder_scan === scan else { return }
       do {
-        let process = try launch_folder_scan(folder, exclude_lines: exclude_lines)
+        let process = try launch_folder_scan(folder, exclude_lines: config.index_excludes)
         scan.process = process
         DispatchQueue.global(qos: .userInitiated).async {
           let (paths, outcome) = collect_folder_scan(process) { partial in
@@ -1117,6 +1132,11 @@ extension Controller {
       }
     }
     return scan
+  }
+
+  func stop_folder_scan() {
+    folder_scan?.process?.terminate()
+    folder_scan = nil
   }
 
   // A hidden panel picks up the new paths on show(), whose results then come from an older index.
