@@ -385,7 +385,7 @@ func match_setting(_ query: String, _ topics: [SettingsTopic]) -> (topic: Settin
   return (best, best.title_words.joined() == joined)
 }
 
-// The row among the results that is no file: a calculation, contact or System Settings topic.
+// The row among the results that is no file: a calculation, contact, System Settings topic or SSH/OTP command.
 struct Answer {
   let title: String
   let subtitle: String
@@ -394,6 +394,7 @@ struct Answer {
   let symbol: String
   var contact_id: String?  // whose photo replaces the symbol
   let outranks_files: Bool  // a calculation or a setting typed in full; others come below the best file
+  var auth: AuthCommand?
 }
 
 func circle_image(_ image: NSImage, size: CGFloat) -> NSImage {

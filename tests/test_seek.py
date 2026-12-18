@@ -7,6 +7,7 @@ import plistlib
 import random
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -41,11 +42,15 @@ INDEX_PATHS = [
 def seek(tmp_path_factory: pytest.TempPathFactory) -> tuple[str, str]:
     """Compile the Seek CLI once and write a small index file."""
     tmp_dir = tmp_path_factory.mktemp("seek")
-    binary = f"{tmp_dir}/Seek"
-    command = ["swiftc", "-O", "-wmo", "-swift-version", "5", "-o", binary]
-    subprocess.run([*command, *glob.glob(f"{ROOT}/apps/seek/src/*.swift")], check=True)
-    # folder scans look for index.sh beside the binary
-    shutil.copy(f"{ROOT}/apps/seek/index.sh", tmp_dir)
+    contents = tmp_dir / "Seek.app" / "Contents"
+    (contents / "MacOS").mkdir(parents=True)
+    (contents / "Resources").mkdir()
+    binary = f"{contents}/MacOS/Seek"
+    command = ["swiftc", "-O", "-wmo", "-swift-version", "5", "-DSEEK_TESTS", "-o", binary]
+    sources = [*glob.glob(f"{ROOT}/apps/seek/src/*.swift"), f"{ROOT}/tests/seek_ui.swift"]
+    subprocess.run([*command, *sources], check=True)
+    shutil.copy(f"{ROOT}/apps/seek/Info.plist", contents)
+    shutil.copy(f"{ROOT}/apps/seek/index.sh", contents / "Resources")
     return binary, write_index(tmp_dir, INDEX_PATHS)
 
 
@@ -71,6 +76,120 @@ def write_index(tmp_path: Path, paths: list[str]) -> str:
     with open(index_path, "w") as file:
         file.write("\n".join(paths) + "\n")
     return index_path
+
+
+def test_authentication(tmp_path: Path) -> None:
+    """Run Swift auth checks with public OTP vectors and disposable certificates."""
+    executable = f"{tmp_path}/auth-tests"
+    sources = (
+        "Authenticator",
+        "Brave",
+        "SSHClient",
+        "SeekConfig",
+        "SSHCertificate",
+        "SSHAskpass",
+        "SSHProfile",
+    )
+    subprocess.run(
+        [
+            "swiftc",
+            "-swift-version",
+            "5",
+            "-parse-as-library",
+            *(f"{ROOT}/apps/seek/src/{name}.swift" for name in sources),
+            f"{ROOT}/tests/seek_auth.swift",
+            "-o",
+            executable,
+        ],
+        check=True,
+    )
+    subprocess.run([executable, str(tmp_path)], check=True, timeout=30)
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ("ssh", "../unknown"),
+        ("ssh", "renew", "invalid alias"),
+        ("ssh", "verify", "-other"),
+        ("ssh", "missing", "--help"),
+        ("otp", "fill", "01", "login.example.org"),
+        ("otp", "fill", "1", "example.org:8080"),
+        ("otp", "fill", "1", "login.example.org", "--calc", "2+2"),
+        ("otp", "show", "1"),
+    ],
+)
+def test_auth_cli_rejects_bad_requests(
+    seek: tuple[str, str], arguments: tuple[str, ...], tmp_path: Path
+) -> None:
+    """Invalid auth requests cannot reach 1Password or another CLI handler."""
+    env = {**os.environ, "CFFIXED_USER_HOME": str(tmp_path)}
+    run(seek, "--init-config", env=env, check=True)
+    result = run(seek, *arguments, env=env)
+    assert result.returncode == 2
+    assert not result.stdout
+    assert "seek ssh status" in result.stderr
+
+
+def test_ssh_profiles(seek: tuple[str, str], tmp_path: Path) -> None:
+    """Read live private configuration through the CLI symlink, including after replacement."""
+    cli = tmp_path / "seek"
+    cli.symlink_to(seek[0])
+    custom = str(cli), seek[1]
+    env = {**os.environ, "CFFIXED_USER_HOME": str(tmp_path)}
+    run(custom, "--init-config", env=env, check=True)
+    path = tmp_path / ".config" / "seek" / "config.json"
+    assert path.stat().st_mode & 0o777 == 0o600
+    initial = json.loads(path.read_text())
+    assert initial["ssh"] == []
+    assert run(custom, "ssh", "status", "--json", env=env, check=True).stdout == "{}\n"
+    profile = {
+        "name": "new-lab",
+        "login": "example.org Personal/Research",
+        "issuer": "Research",
+        "domain": "example.org",
+        "access": {"master": {"port": 22, "hosts": ["gpu-1"]}},
+    }
+    path.write_text(json.dumps({**initial, "ssh": [profile]}))
+    run(custom, "--init-config", env=env, check=True)
+    help_text = run(custom, "ssh", "--help", env=env, check=True).stdout
+    assert "new-lab (SSH masters) — gpu-1" in help_text
+    assert "Personal/Research" not in help_text
+    for args in [("renew", "new-lab"), ("verify", "gpu-1"), ("unknown",)]:
+        assert run(custom, "ssh", *args, env=env).returncode == 2
+    changed = tmp_path / "changed"
+    changed.write_text(json.dumps({**initial, "ssh": [profile, profile]}))
+    changed.chmod(0o600)
+    changed.replace(path)
+    assert "conflicting SSH profile" in run(custom, "ssh", "--help", env=env).stderr
+    path.write_text("invalid")
+    assert run(custom, "ssh", "status", "--json", env=env).returncode == 1
+    assert "seek otp list" in run(custom, "otp", "--help", env=env, check=True).stdout
+    assert run(custom, "--init-config", env=env).returncode != 0
+    assert path.read_text() == "invalid"
+
+
+def test_ssh_askpass(seek: tuple[str, str]) -> None:
+    """Round-trip a dummy OpenSSH prompt over a private socket without a terminal."""
+    prompt = "user@fixture.invalid's password: "
+    answer = b" dummy password "
+    parent, child = socket.socketpair()
+    with (
+        parent,
+        child,
+        subprocess.Popen(
+            [seek[0], prompt],
+            stdin=child.fileno(),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env={"SEEK_SSH_ASKPASS": "1"},
+        ) as process,
+    ):
+        parent.settimeout(5)
+        parent.sendall(len(answer).to_bytes(2) + answer)
+        assert process.communicate(timeout=5) == (answer, b"")
+        assert process.returncode == 0
+        assert parent.recv(2 + len(prompt)) == len(prompt).to_bytes(2) + prompt.encode()
 
 
 def nfd(text: str) -> str:

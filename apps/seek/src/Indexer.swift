@@ -216,7 +216,7 @@ final class Indexer {
   }
 
   func update_filter() {
-    let filter = WatchFilter(exclude_lines, drives: drives, index: index, scanning: scan != nil)
+    let filter = WatchFilter(controller.config.index_excludes, drives: drives, index: index, scanning: scan != nil)
     watch_queue.async { self.filter = filter }
   }
 
@@ -245,7 +245,8 @@ final class Indexer {
     let changes = pending
     pending = LiveChanges()
     patching = true
-    let filter = WatchFilter(exclude_lines, drives: drives, index: base, opened: Set(controller.usage.keys))
+    let filter = WatchFilter(
+      controller.config.index_excludes, drives: drives, index: base, opened: Set(controller.usage.keys))
     patch_queue.async {
       let patched = live_patch(base, changes, filter)
       DispatchQueue.main.async {
@@ -283,10 +284,10 @@ final class Indexer {
     }
     dirty.formIntersection(roots)
     let reused = roots.subtracting(dirty)
-    let filter = WatchFilter(exclude_lines, drives: drives, index: nil)
+    let filter = WatchFilter(controller.config.index_excludes, drives: drives, index: nil)
     let process: Process, stderr = Pipe()
     do {
-      process = try index_script([default_index_path], exclude_lines: exclude_lines)
+      process = try index_script([default_index_path], exclude_lines: controller.config.index_excludes)
       let variables = [
         "SEEK_DRIVES": drives.filter(filter.covers).sorted().joined(separator: "\n"),
         "SEEK_REUSE": reused.joined(separator: "\n"), "SEEK_BIN": Bundle.main.executablePath!,

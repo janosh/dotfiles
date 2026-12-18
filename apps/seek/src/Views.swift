@@ -233,7 +233,7 @@ let help_sections: [(title: String, rows: [(syntax: String, meaning: String)])] 
     ]
   ),
   (
-    "Keys",
+    "Keys and actions",
     [
       ("↩\u{FE0E}  ⌘↩\u{FE0E}", "open / reveal in Finder"),
       ("⌘E", "open in your editor"),
@@ -247,6 +247,9 @@ let help_sections: [(title: String, rows: [(syntax: String, meaning: String)])] 
       ("↑", "earlier searches (in an empty field)"),
       ("⌘/  Esc", "this help / close"),
       ("⌘,", "settings"),
+      ("ssh", "status · ssh <alias> to renew access"),
+      ("otp", "accounts · otp check to verify"),
+      ("otp fill", "token number + paired Brave host"),
     ]
   ),
 ]

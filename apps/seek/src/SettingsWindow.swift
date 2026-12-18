@@ -4,37 +4,6 @@ import UniformTypeIdentifiers
 
 // === Settings ===
 
-// Cmd+, in the panel edits these (SettingsWindow). --ui-check uses a throwaway domain.
-let settings_domain = "dev.janosh.seek.ui-check"
-let settings =
-  CommandLine.arguments.contains { $0 == "--ui-check" || $0 == "--live-check" }
-  ? UserDefaults(suiteName: settings_domain)! : .standard
-
-struct Hotkey: Codable {
-  let code: UInt32
-  let modifiers: UInt32  // Carbon masks (cmdKey, ...)
-  let label: String  // stored with the code: naming a key code needs the layout it was typed on
-}
-
-var stored_hotkey: Hotkey {
-  get {
-    settings.data(forKey: "hotkey").map { try! JSONDecoder().decode(Hotkey.self, from: $0) }
-      ?? Hotkey(code: UInt32(kVK_Space), modifiers: UInt32(cmdKey), label: "⌘Space")
-  }
-  set { settings.set(try! JSONEncoder().encode(newValue), forKey: "hotkey") }
-}
-
-var editor_id: String {  // bundle identifier of the app Cmd+E opens results in
-  get { settings.string(forKey: "editor") ?? "dev.zed.Zed" }
-  set { settings.set(newValue, forKey: "editor") }
-}
-
-// Settings excludes as typed, one per line: a folder (~ for home) or a name at any depth.
-var exclude_lines: [String] {
-  get { settings.stringArray(forKey: "index_excludes") ?? [] }
-  set { settings.set(newValue, forKey: "index_excludes") }
-}
-
 // What index.sh and the live watcher skip: folders, and globs at any depth. Besides exclude lines (~
 // expanded, no trailing /) that is what the system, package managers, apps and caches fill
 // (Cache_Data: Chromium's), including ~/.cache/seek, so that writing the index triggers no reindex.
@@ -96,12 +65,17 @@ func recorded_hotkey(_ event: NSEvent) -> Hotkey? {
 final class SettingsWindow: NSObject, NSWindowDelegate {
   unowned let controller: Controller
   let window = NSWindow(
-    contentRect: NSRect(x: 0, y: 0, width: 520, height: 300), styleMask: [.titled, .closable], backing: .buffered,
+    contentRect: NSRect(x: 0, y: 0, width: 590, height: 514), styleMask: [.titled, .closable], backing: .buffered,
     defer: true)
   lazy var shortcut = NSButton(title: "", target: self, action: #selector(record_shortcut))
   lazy var editor = NSButton(title: "", target: self, action: #selector(choose_editor))
   lazy var add_button = NSButton(title: "Add Folders…", target: self, action: #selector(choose_folders))
   lazy var rescan_button = NSButton(title: "Rescan Now", target: self, action: #selector(rescan))
+  lazy var targets = SSHSettings(controller)
+  lazy var preview_codes = NSButton(title: "Preview in Brave…", target: self, action: #selector(preview_otp))
+  private var preview_timeout: DispatchWorkItem?
+  let tabs = NSTabView()
+  private var original_excludes: [String] = []
   let index_label = NSTextField(wrappingLabelWithString: "")
   let excludes_scroll = NSTextView.scrollableTextView()
   let message = NSTextField(wrappingLabelWithString: "")
@@ -136,7 +110,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
       [NSGridCell.emptyContentView, note],
       [label("File index:"), rescan_button],
       [NSGridCell.emptyContentView, index_label],
-      [NSGridCell.emptyContentView, message],
+      [label("One-time codes:"), preview_codes],
     ])
     grid.column(at: 0).xPlacement = .trailing
     grid.rowAlignment = .firstBaseline
@@ -144,28 +118,94 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     grid.rowSpacing = 10
     grid.translatesAutoresizingMaskIntoConstraints = false
     guard let content = window.contentView else { return }
-    content.addSubview(grid)
+    let general = NSTabViewItem(identifier: "general")
+    general.label = "General"
+    general.view = NSView()
+    general.view?.addSubview(grid)
+    let ssh = NSTabViewItem(identifier: "ssh")
+    ssh.label = "SSH Targets"
+    ssh.view = targets.view
+    tabs.addTabViewItem(general)
+    tabs.addTabViewItem(ssh)
+    let reveal = NSButton(title: "Show config.json", target: self, action: #selector(reveal_config))
+    reveal.toolTip = controller.config_path
+    for view in [tabs, message, reveal] {
+      view.translatesAutoresizingMaskIntoConstraints = false
+      content.addSubview(view)
+    }
+    guard let general_view = general.view else { return }
     NSLayoutConstraint.activate([
-      grid.topAnchor.constraint(equalTo: content.topAnchor, constant: 20),
-      grid.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -20),
-      grid.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
-      grid.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
+      tabs.topAnchor.constraint(equalTo: content.topAnchor, constant: 12),
+      tabs.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12),
+      tabs.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -12),
+      tabs.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -54),
+      grid.topAnchor.constraint(equalTo: general_view.topAnchor, constant: 20),
+      grid.centerXAnchor.constraint(equalTo: general_view.centerXAnchor),
       excludes_scroll.widthAnchor.constraint(equalToConstant: 380),
-      excludes_scroll.heightAnchor.constraint(equalToConstant: 110),
+      excludes_scroll.heightAnchor.constraint(equalToConstant: 145),
       note.widthAnchor.constraint(equalToConstant: 380),
-      index_label.widthAnchor.constraint(equalToConstant: 380), message.widthAnchor.constraint(equalToConstant: 380),
+      index_label.widthAnchor.constraint(equalToConstant: 380),
+      reveal.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 18),
+      reveal.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -12),
+      message.leadingAnchor.constraint(equalTo: reveal.trailingAnchor, constant: 8),
+      message.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
+      message.centerYAnchor.constraint(equalTo: reveal.centerYAnchor),
     ])
   }
 
+  @objc func reveal_config() {
+    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: controller.config_path)])
+  }
+
+  @objc func preview_otp() {
+    if controller.brave_overlay.preview != nil { return stop_preview() }
+    guard AXIsProcessTrusted() else {
+      message.stringValue = "Use + to add /Applications/Seek.app under Device Control and Data Access (Accessibility)."
+      NSWorkspace.shared.open(
+        URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
+      return
+    }
+    preview_codes.title = "Stop Preview"
+    preview_timeout = after(120) { [weak self] in self?.stop_preview() }
+    message.stringValue = "Preview for 2 minutes. Switch to Brave. No codes will be filled."
+    controller.brave_overlay.preview = { [weak self] status in self?.message.stringValue = "Preview · " + status }
+    if let brave = NSWorkspace.shared.runningApplications.first(where: {
+      $0.executableURL?.path == BraveField.executable
+    }) {
+      NSApp.yieldActivation(to: brave)
+      brave.activate()
+    }
+  }
+
+  private func stop_preview() {
+    preview_timeout?.cancel()
+    controller.brave_overlay.preview = nil
+    preview_codes.title = "Preview in Brave…"
+    if message.stringValue.hasPrefix("Preview") { message.stringValue = "" }
+  }
+
   func load() {
-    shortcut.title = stored_hotkey.label
-    message.stringValue = ""
-    excludes.string = exclude_lines.joined(separator: "\n")
-    editor.title =
-      NSWorkspace.shared.urlForApplication(withBundleIdentifier: editor_id)?.deletingPathExtension().lastPathComponent
-      ?? "\(editor_id) (not installed)"
+    controller.reload_config()
+    refresh()
     controller.on_status = { [unowned self] in show_index() }
     show_index()
+  }
+
+  func refresh() {
+    let config = controller.config
+    if monitor == nil { shortcut.title = config.hotkey.label }
+    message.stringValue = controller.config_error ?? controller.hotkey_error ?? ""
+    if lines == original_excludes || lines == config.index_excludes {
+      original_excludes = config.index_excludes
+      excludes.string = original_excludes.joined(separator: "\n")
+    } else if config.index_excludes != original_excludes {
+      message.stringValue = "Exclusions changed on disk. Reopen Settings to reload."
+    }
+    editor.title =
+      NSWorkspace.shared.urlForApplication(withBundleIdentifier: config.editor)?.deletingPathExtension()
+      .lastPathComponent
+      ?? "\(config.editor) (not installed)"
+    targets.refresh()
   }
 
   func show_index() {
@@ -204,10 +244,9 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
       return
     }
     if controller.register_hotkey(hotkey) {
-      stored_hotkey = hotkey
-      message.stringValue = ""
+      do { try controller.save_config { $0.hotkey = hotkey } } catch { message.stringValue = auth_message(error) }
     } else {
-      message.stringValue = "Another app uses \(hotkey.label)."
+      message.stringValue = controller.hotkey_error ?? ""
     }
     stop_recording()
   }
@@ -215,11 +254,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
   func stop_recording() {
     if let monitor { NSEvent.removeMonitor(monitor) }
     monitor = nil
-    if !controller.register_hotkey(stored_hotkey) {
-      message.stringValue =
-        "Another app uses \(stored_hotkey.label) (Spotlight? install.sh turns its shortcut off): record another."
-    }
-    shortcut.title = stored_hotkey.label
+    if !controller.register_hotkey(controller.config.hotkey) { message.stringValue = controller.hotkey_error ?? "" }
+    shortcut.title = controller.config.hotkey.label
   }
 
   @objc func choose_editor() {
@@ -229,8 +265,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     picker.prompt = "Choose"
     picker.beginSheetModal(for: window) { [self] response in
       guard response == .OK, let id = picker.url.flatMap(Bundle.init(url:))?.bundleIdentifier else { return }
-      editor_id = id
-      load()
+      do { try controller.save_config { $0.editor = id } } catch { message.stringValue = auth_message(error) }
     }
   }
 
@@ -250,20 +285,44 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     apply_excludes()
   }
 
-  func windowWillClose(_ notification: Notification) { controller.on_status = nil }
+  func windowShouldClose(_ sender: NSWindow) -> Bool {
+    guard targets.dirty else { return true }
+    let alert = NSAlert()
+    alert.messageText = "Discard unsaved SSH target edits?"
+    alert.addButton(withTitle: "Keep Editing")
+    alert.addButton(withTitle: "Discard")
+    guard alert.runModal() == .alertSecondButtonReturn else { return false }
+    targets.refresh(force: true)
+    return true
+  }
+
+  func windowWillClose(_ notification: Notification) {
+    controller.on_status = nil
+    if original_excludes != controller.config.index_excludes {
+      excludes.string = controller.config.index_excludes.joined(separator: "\n")
+    }
+  }
 
   func windowDidResignKey(_ notification: Notification) {
     if monitor != nil { stop_recording() }
     apply_excludes()
   }
 
-  // Whether the excludes changed, which starts a reindex.
-  @discardableResult func apply_excludes() -> Bool {
-    let lines = excludes.string.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+  private var lines: [String] {
+    excludes.string.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
       .filter { !$0.isEmpty }
-    if lines == exclude_lines { return false }
-    exclude_lines = lines
-    controller.indexer.reindex()
-    return true
+  }
+
+  @discardableResult func apply_excludes() -> Bool {
+    let draft = lines
+    guard draft != original_excludes else { return false }
+    guard original_excludes == controller.config.index_excludes else {
+      message.stringValue = "Exclusions changed on disk. Reopen Settings to reload."
+      return false
+    }
+    do {
+      try controller.save_config { $0.index_excludes = draft }
+      return true
+    } catch { message.stringValue = auth_message(error); return false }
   }
 }
