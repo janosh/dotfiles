@@ -15,6 +15,8 @@ Work in the main checkout on the current branch. Ask before branching only when 
 
 Skills that say they support `distribute`: use it when the user asks, or when independent, file-disjoint slices (features, directories, comment threads) justify one parallel subagent layer; otherwise work directly. Subagents read, or edit only their assigned disjoint paths. The parent verifies and aggregates their findings, owns shared files and every external write (commits, pushes, PR replies), and runs the aggregate checks. If `distribute` was requested but no safe split exists, say so and work directly.
 
+When cleaning up branches or worktrees, always fast-forward local `main` too: `git fetch origin main:main`, or `git pull --ff-only` if `main` is checked out.
+
 Archive side sessions and subagent threads you started, unprompted, once they are idle with their work merged, a clean tree and no follow-up planned. Tell the user in one line.
 
 ## Python Projects (*.py, pyproject.toml)
@@ -85,7 +87,7 @@ Archive side sessions and subagent threads you started, unprompted, once they ar
 ## General
 
 - For an authorized website login in Brave on my Mac, focus the site's one-time code field and run `~/.local/bin/seek otp fill <token-number> <exact-hostname>` in the background with my Touch ID approval. Only use a token and hostname I have already paired. If the pairing is unknown or approval fails, ask me. Never inspect, log, screenshot or copy the filled code, read raw setup keys or bind a site on my behalf.
-- For authorized work on an SSH target configured in Seek, check `~/.local/bin/seek ssh status --json` first. Use `~/.local/bin/seek ssh --help` to list configured profiles and aliases. If access needs renewal, tell me which host needs Touch ID and run `~/.local/bin/seek ssh <alias>` once for the requested host. Stop on failure or denial. Never request passwords or codes in chat.
+- For authorized work on an SSH target configured in Seek, check `~/.local/bin/seek ssh status --json` first. Use `~/.local/bin/seek ssh --help` to list configured profiles and aliases. If access needs renewal, run `~/.local/bin/seek ssh <alias>` once for the requested host. Unless its profile is marked `[unattended]`, first tell me which host needs Touch ID. Never run `seek ssh allow` unless I ask for it. If it reports that another renewal is active or that the keys changed, another agent is logging in: wait 60 seconds and check the status again. If it fails because the 1Password app can't be reached, run `open -a 1Password`, wait a few seconds and retry once. Stop on any other failure or denial. Never request passwords or codes in chat.
 - Never mention private repository or project names in another repository's code, docs, tests, fixtures, commit messages, or PR metadata unless the user explicitly asks; always confirm with the user first when that authorization is absent.
 - **Units notation**: never use `ų` or other obscure Unicode glyphs for units. Write `A^3` (cubic angstrom), `e/A^3` (electron density), `eV/A` (force), etc. In Rust doc comments and Python docstrings use `Å³`, `e/Å³`, `eV/Å` with the standard Å character.
 - No single-letter or concatenated variable names. Use proper snake_case: `idx` not `i`, `n_images` not `nimages`, `f_max` not `fmax`, `col_idx` not `colidx`

@@ -112,6 +112,7 @@ def test_authentication(tmp_path: Path) -> None:
         ("ssh", "../unknown"),
         ("ssh", "renew", "invalid alias"),
         ("ssh", "verify", "-other"),
+        ("ssh", "allow", "unknown"),
         ("ssh", "missing", "--help"),
         ("otp", "fill", "01", "login.example.org"),
         ("otp", "fill", "1", "example.org:8080"),
@@ -155,7 +156,14 @@ def test_ssh_profiles(seek: tuple[str, str], tmp_path: Path) -> None:
     help_text = run(custom, "ssh", "--help", env=env, check=True).stdout
     assert "new-lab (SSH masters) — gpu-1" in help_text
     assert "Vault login" not in help_text
-    for args in [("renew", "new-lab"), ("verify", "gpu-1"), ("unknown",)]:
+    assert "[unattended]" not in help_text
+    stored = path.parent / "auth" / "login-new-lab.enc"
+    stored.parent.mkdir(exist_ok=True)
+    stored.write_text("sealed")
+    assert "gpu-1 [unattended]" in run(custom, "ssh", "--help", env=env, check=True).stdout
+    run(custom, "ssh", "forget", "new-lab", env=env, check=True)
+    assert not stored.exists()
+    for args in [("renew", "new-lab"), ("verify", "gpu-1"), ("allow", "gpu-1"), ("unknown",)]:
         assert run(custom, "ssh", *args, env=env).returncode == 2
     changed = tmp_path / "changed"
     changed.write_text(json.dumps({**initial, "ssh": [profile, profile]}))
@@ -1397,8 +1405,10 @@ def test_watch_touched(
     """Indexed paths get a new date, as does the folder something came or went in."""
     index_path = write_index(tmp_path, ["/x/", "/x/a.txt"])
     flags = ("--roots", "--event", event, "--index", index_path)
-    found = changes(seek, ["/x/a.txt", "/x/new.tmp"], *flags)
-    assert [line for line in found if line.startswith("touch")] == expected
+    # a scan must not hide changes to files only indexed because they were opened
+    for extra in ((), ("--scanning", "--exclude", "/x")):
+        found = changes(seek, ["/x/a.txt", "/x/new.tmp"], *flags, *extra)
+        assert [line for line in found if line.startswith("touch")] == expected
 
 
 @pytest.mark.parametrize("mapped", [False, True], ids=["text-index", "mapped-index"])
@@ -1496,10 +1506,13 @@ def test_live_reindex(seek: tuple[str, str], tmp_path: Path) -> None:
         "patched",
         "dated",
         "kept by a reindex that reuses the old scan",
+        "dates taken over",
         "every change counts during a scan",
+        "dates read again",
         "removed during a scan",
         "scanned",
         "scanned again by itself",
+        *("overflow", "overflow"),
     )
     assert result.stdout.splitlines() == [f"{step} true " for step in steps], result.stderr
 
@@ -1586,6 +1599,20 @@ def test_index_reuse(tmp_path: Path) -> None:
         f"{second}/",
         f"{second}/clip",
     ]
+
+
+def test_index_clears_stale_temp_files(tmp_path: Path) -> None:
+    """A scan deletes what a killed one left behind, but not the file of a running scan."""
+    with subprocess.Popen(["true"]) as finished:
+        pass
+    stale, running, other = (
+        tmp_path / f"paths.txt.tmp.{suffix}" for suffix in (finished.pid, os.getpid(), "keep")
+    )
+    for path in (stale, running, other):
+        path.touch()
+    with pytest.raises(subprocess.CalledProcessError):
+        scan(tmp_path, [], "[")
+    assert [path.exists() for path in (stale, running, other)] == [False, True, True]
 
 
 def test_index_error_preserves_paths(tmp_path: Path) -> None:

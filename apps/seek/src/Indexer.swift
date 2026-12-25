@@ -3,8 +3,8 @@ import AppKit
 // Created, removed and renamed paths patch the index (live_patch, well under 1 ms). FSEvents batches
 // them for live_latency, and the first relevant one arms a timer for live_settle so bursts (unzip,
 // git checkout) cost one patch. Only dropped events, Settings changes, (un)mounted drives and
-// patches over live_patch_max paths need a reindex (index.sh, ~2.5 CPU-s, and ~4 for the dates and sizes). Those
-// start at least live_min_interval apart, so that steady churn stays cheap.
+// patches over live_patch_max paths need a reindex (index.sh, ~2.5 CPU-s, and ~4 for the dates and sizes if
+// changes may have been missed). Those start at least live_min_interval apart, so that steady churn stays cheap.
 let live_latency: CFTimeInterval = 1
 let live_settle: TimeInterval = 1
 let live_min_interval: TimeInterval = 30
@@ -97,7 +97,7 @@ struct WatchFilter {
     return index == nil || scanning || (on_disk(path) != nil) != indexed
   }
 
-  func touched(_ path: String) -> Bool { scanning ? covers(path) : index?.find(path) != nil }
+  func touched(_ path: String) -> Bool { index?.find(path) != nil || scanning && covers(path) }
 }
 
 // Paths to patch, folders to patch with all they hold, roots to reindex, and indexed paths whose date
@@ -165,6 +165,7 @@ final class Indexer {
   var drives = Set<String>()
   var scan: (process: Process, roots: Set<String>)?
   var dirty = Set<String>()  // roots the next scan can't reuse
+  var full = true  // the next scan reuses nothing, not even dates, as changes may have been missed
   var rescan = false  // once the running scan ends
   var timer: DispatchWorkItem?
   var last_reindex = Date()
@@ -238,13 +239,18 @@ final class Indexer {
   }
 
   func follow(_ changes: LiveChanges) {
+    if changes.roots.contains("/") { full = true }
     if !changes.roots.isEmpty { schedule(changes.roots) }
     pending.merge(LiveChanges(paths: changes.paths, rescans: changes.rescans, touched: changes.touched))
-    if pending.paths.count > live_patch_max {
-      schedule(scan_roots(of: pending))
-      pending = LiveChanges()
-    }
+    if pending.paths.count > live_patch_max { scan_pending() }
     if !pending.is_empty && patch_timer == nil { arm_patch() }
+  }
+
+  // For too many to patch. A folder that replaced another can hold the same names with other dates.
+  func scan_pending() {
+    if !pending.rescans.isEmpty { full = true }
+    schedule(scan_roots(of: pending))
+    pending = LiveChanges(touched: pending.touched)
   }
 
   func scan_roots(of changes: LiveChanges) -> Set<String> {
@@ -268,7 +274,10 @@ final class Indexer {
       let patched = live_patch(base, changes, filter)
       DispatchQueue.main.async {
         self.patching = false
-        guard let patched else { return self.schedule(self.scan_roots(of: changes)) }
+        guard let patched else {
+          self.pending.merge(changes)
+          return self.scan_pending()
+        }
         if self.index !== base { return self.follow(changes) }
         if patched === base { return }
         self.applied.merge(LiveChanges(paths: changes.paths, rescans: changes.rescans))
@@ -294,13 +303,13 @@ final class Indexer {
     let roots = drives.union(["/"])
     timer?.cancel()
     timer = nil
-    dirty.formUnion(changed ?? roots)
+    if let changed { dirty.formUnion(changed) } else { full = true }
     if scan != nil {
       rescan = true  // even an unmount with no dirty roots needs a new combined index
       return
     }
-    dirty.formIntersection(roots)
-    let reused = roots.subtracting(dirty)
+    dirty = full ? roots : dirty.intersection(roots)
+    let reused = roots.subtracting(dirty), known = full ? nil : index
     let filter = WatchFilter(controller.config.index_excludes, drives: drives, index: nil)
     let process: Process, stderr = Pipe()
     do {
@@ -310,6 +319,7 @@ final class Indexer {
         "SEEK_REUSE": reused.joined(separator: "\n"), "SEEK_BIN": Bundle.main.executablePath!,
       ]
       process.environment = ProcessInfo.processInfo.environment.merging(variables) { $1 }
+      if known != nil { process.environment?["SEEK_KNOWS_DATES"] = "1" }
       process.qualityOfService = .utility  // otherwise fd's crawl competes with Seek
       process.standardError = stderr
       try process.run()
@@ -318,45 +328,53 @@ final class Indexer {
       return controller.update_status()
     }
     scan = (process, dirty)
-    if reused.isEmpty {
+    if full {
       full_scan_timer?.cancel()
       full_scan_timer = after(full_scan_interval) { [unowned self] in reindex() }
     }
     let is_reused = { (path: String) in filter.scan_root(path).map(reused.contains) ?? false }
     applied = LiveChanges(paths: applied.paths.filter(is_reused), rescans: applied.rescans.filter(is_reused))
     update_filter()
+    full = false
     dirty.removeAll()
     last_reindex = Date()
     controller.update_status()
     DispatchQueue.global(qos: .utility).async {
       let output = stderr.fileHandleForReading.readDataToEndOfFile()  // drain before waiting to avoid deadlock
       process.waitUntilExit()
-      DispatchQueue.main.async { self.scan_ended(process, output, was_full: reused.isEmpty) }
+      let loaded = Result {
+        if process.terminationStatus != 0 {
+          let message = String(decoding: output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+          throw SeekError(description: "indexing failed (\(process.terminationStatus)): \(message)")
+        }
+        let index = try PathIndex.open(default_index_path + ".bin", opened: [])
+        if let known { self.patch_queue.sync { index.fill_stats(from: known) } }  // after a patch still running
+        return index
+      }
+      DispatchQueue.main.async { self.scan_ended(process, loaded, was_full: known == nil) }
     }
   }
 
-  func scan_ended(_ process: Process, _ output: Data, was_full: Bool) {
-    let succeeded = process.terminationStatus == 0
-    if !succeeded, let scan { dirty.formUnion(scan.roots) }
+  func scan_ended(_ process: Process, _ loaded: Result<PathIndex, Error>, was_full: Bool) {
+    let failed = (try? loaded.get()) == nil
+    if failed, let scan { dirty.formUnion(scan.roots) }
+    if was_full && (failed || rescan) { full = true }
     scan = nil
     if rescan {
       rescan = false
       return reindex([])
     }
-    if succeeded {
+    do {
+      use(try loaded.get())
       if was_full { last_full_scan = Date() }
-      do {
-        use(try PathIndex.open(default_index_path + ".bin", opened: []))
-        failure = nil
-        follow(applied)  // which the reused parts lack
-      } catch {
-        failure = "cannot read the index: \(error.localizedDescription)"
+      failure = nil
+      follow(applied)  // which the reused parts lack
+    } catch {
+      if process.terminationReason == .uncaughtSignal && process.terminationStatus == SIGTERM {
+        schedule([])  // didUnmount normally starts the next pass. Retry if the eject was cancelled.
+      } else {
+        failure = (error as? SeekError)?.description ?? "cannot read the index: \(error.localizedDescription)"
       }
-    } else if process.terminationReason == .uncaughtSignal && process.terminationStatus == SIGTERM {
-      schedule([])  // didUnmount normally starts the next pass. Retry if the eject was cancelled.
-    } else {
-      let message = String(decoding: output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-      failure = "indexing failed (\(process.terminationStatus)): \(message)"
     }
     update_filter()  // with the new index, so that no event is compared with the old one
     controller.update_status()

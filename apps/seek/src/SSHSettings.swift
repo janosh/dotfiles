@@ -8,7 +8,7 @@ final class SSHSettings: NSObject, NSTextFieldDelegate {
   let method = NSPopUpButton()
   let name = NSTextField(), login = NSTextField(), issuer = NSTextField(), domain = NSTextField()
   let hosts = NSTextField(), gateway = NSTextField(), extra = NSTextField(), port = NSTextField()
-  let identity = NSTextField(), endpoint = NSTextField()
+  let identity = NSTextField(), endpoint = NSTextField(), account = NSTextField()
   let note = small_note()
   lazy var add = NSButton(title: "Add Target", target: self, action: #selector(new_target))
   lazy var remove = NSButton(title: "Remove", target: self, action: #selector(remove_target))
@@ -31,6 +31,7 @@ final class SSHSettings: NSObject, NSTextFieldDelegate {
     let buttons = NSStackView(views: [revert, save])
     let rows = [
       ("Name", name, "research"), ("1Password", login, "Research"),
+      ("Account", account, "Optional 1Password sign-in address, else all are searched"),
       ("OTP issuer", issuer, "Issuer from the authenticator"), ("Domain", domain, "example.org"),
       ("Hosts", hosts, "gpu, cpu"), ("Gateway", gateway, "Optional jump alias"),
       ("Extra aliases", extra, "Optional, excluded from the group"), ("Port", port, "22"),
@@ -78,6 +79,7 @@ final class SSHSettings: NSObject, NSTextFieldDelegate {
     let target = selected.map { baseline[$0] }
     name.stringValue = target?.name ?? ""
     login.stringValue = target?.login ?? ""
+    account.stringValue = target?.account ?? ""
     issuer.stringValue = target?.issuer ?? ""
     domain.stringValue = target?.domain ?? ""
     for field in [hosts, gateway, extra, identity, endpoint] { field.stringValue = "" }
@@ -112,8 +114,8 @@ final class SSHSettings: NSObject, NSTextFieldDelegate {
   private func update(dirty: Bool) {
     self.dirty = dirty
     let master = method.indexOfSelectedItem == 0
-    for row in 6...9 { grid.row(at: row).isHidden = !master }
-    for row in 10...11 { grid.row(at: row).isHidden = master }
+    for row in 7...10 { grid.row(at: row).isHidden = !master }
+    for row in 11...12 { grid.row(at: row).isHidden = master }
     picker.isEnabled = !dirty && !baseline.isEmpty
     add.isEnabled = !dirty && !baseline.isEmpty
     remove.isEnabled = !dirty && selected != nil
@@ -135,20 +137,22 @@ final class SSHSettings: NSObject, NSTextFieldDelegate {
 
   @objc func save_target() {
     func value(_ field: NSTextField) -> String { field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) }
+    func optional(_ field: NSTextField) -> String? { value(field).isEmpty ? nil : value(field) }
     func list(_ field: NSTextField) -> [String] {
       value(field).split { $0 == "," || $0.isWhitespace }.map(String.init)
     }
     let access: SSHProfile.Access
     if method.indexOfSelectedItem == 0 {
       guard let number = UInt16(value(port)), number > 0 else { return warn("Use a port from 1 to 65535.") }
-      let jump = value(gateway), others = list(extra)
+      let others = list(extra)
       access = .master(
-        port: number, hosts: list(hosts), gateway: jump.isEmpty ? nil : jump, extra: others.isEmpty ? nil : others)
+        port: number, hosts: list(hosts), gateway: optional(gateway), extra: others.isEmpty ? nil : others)
     } else {
       access = .certificate(identity: value(identity), endpoint: value(endpoint))
     }
     let target = SSHProfile(
-      name: value(name), login: value(login), issuer: value(issuer), domain: value(domain), access: access)
+      name: value(name), login: value(login), account: optional(account), issuer: value(issuer),
+      domain: value(domain), access: access)
     var targets = baseline
     if let selected { targets[selected] = target } else { targets.append(target) }
     commit(targets, select: target.name)
@@ -159,7 +163,7 @@ final class SSHSettings: NSObject, NSTextFieldDelegate {
     let snapshot = baseline
     let alert = NSAlert()
     alert.messageText = "Remove \(baseline[selected].name) from Seek?"
-    alert.informativeText = "The login, OTP and SSH keys will be kept."
+    alert.informativeText = "The 1Password login, OTP and SSH keys will be kept."
     alert.addButton(withTitle: "Cancel")
     alert.addButton(withTitle: "Remove")
     guard alert.runModal() == .alertSecondButtonReturn else { return }
@@ -175,10 +179,13 @@ final class SSHSettings: NSObject, NSTextFieldDelegate {
 
   private func commit(_ targets: [SSHProfile], select name: String?) {
     guard baseline == controller.config.ssh else { return warn("Targets changed on disk. Reload before saving.") }
+    let previous = baseline
     do {
       try controller.save_config { $0.ssh = targets }
       refresh(force: true)
       if let name { picker.selectItem(withTitle: name); select_target() }
+      // A stored login only opens for the exact profile it was approved for.
+      for profile in previous where !targets.contains(profile) { try AuthVault.local.forget_login(profile) }
     } catch { warn(auth_message(error)) }
   }
 }

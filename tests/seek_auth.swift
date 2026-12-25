@@ -107,7 +107,7 @@ struct SeekAuthTests {
       {"hotkey":{"code":49,"modifiers":256,"label":"⌘Space"},"editor":"dev.example.Editor","index_excludes":[],"ssh":[
         {"name":"lab","login":"Lab login", "issuer":"Research", "domain":"lab.test",
           "access":{"master":{"port":2222,"gateway":"gate","hosts":["cpu","gpu"],"extra":["dev"]}}},
-        {"name":"solo","login":"Solo login", "issuer":"Independent", "domain":"solo.test",
+        {"name":"solo","login":"Solo login", "account":"home.example", "issuer":"Independent", "domain":"solo.test",
           "access":{"master":{"port":22,"hosts":["solo"]}}},
         {"name":"remote","login":"Remote login", "issuer":"Compute", "domain":"example.org",
           "access":{"certificate":{"identity":"key_one","endpoint":"https://ca.example.org/issue"}}}
@@ -158,7 +158,7 @@ struct SeekAuthTests {
       reject(try SSHClient.Config(alias: profile.aliases.last!, text: changed, profile: profile))
     }
     for (original, replacement) in [
-      ("Lab login", "a/b"), ("modifiers", "modified"), ("256", "0"),
+      ("Lab login", "a/b"), ("home.example", "--config"), ("modifiers", "modified"), ("256", "0"),
       ("Research", "COMPUTE"), ("Research", "   "), ("Research", "bad\\nissuer"),
       ("Research", String(repeating: "a", count: 257)),
       ("[]", #"[" padded"]"#), ("[]", #"["bad\u0000path"]"#),
@@ -169,6 +169,15 @@ struct SeekAuthTests {
       ("ca.example.org", "user@ca.example.org"), ("master", "unknown"),
     ] {
       reject(try SeekConfig.decode(Data(source.replacingOccurrences(of: original, with: replacement).utf8)))
+    }
+    for (original, replacement) in [
+      ("Lab login", "Other"), ("home.example", "work.example"), ("Research", "Physics"), ("2222", "2223"),
+      (#""gate""#, #""jump""#), (#""gpu""#, #""tpu""#), (#"["dev"]"#, #"["dev2"]"#), ("lab.test", "lab2.test"),
+      ("key_one", "key_two"), ("/issue", "/other"),
+    ] {
+      let edited = try SeekConfig.decode(Data(source.replacingOccurrences(of: original, with: replacement).utf8))
+      let changed = try zip(edited.ssh, profiles).filter { try $0.fingerprint() != $1.fingerprint() }
+      try check(changed.count == 1)
     }
     let collision = SSHProfile(
       name: "second", login: remote.login, issuer: "Another", domain: remote.domain,
@@ -230,6 +239,38 @@ struct SeekAuthTests {
     reject(try changed.verify(changed.hint + record.dropFirst(binding.hint.count), key: key))
     reject(try second.verify(second.hint + record.dropFirst(binding.hint.count), key: key))
     reject(try binding.verify(record, key: AuthVault.generate_key()))
+    func target(_ endpoint: String) -> SSHProfile {
+      SSHProfile(
+        name: "remote", login: "Remote", issuer: "Research", domain: "example.org",
+        access: .certificate(identity: "remote", endpoint: "https://\(endpoint).example.org/"))
+    }
+    let profile = target("ca")
+    let password = Data("dummy pässword".utf8)
+    try check(!vault.has_login(profile) && vault.login(profile, key: key) == nil)
+    try vault.save_login(Data("old".utf8), for: profile, key: key)
+    try vault.save_login(password, for: profile, key: key)
+    let login = try private_file(vault.login_path(profile))
+    try check(login.range(of: password) == nil)
+    try check(vault.login(profile, key: key) == password)
+    reject(try vault.login(target("other"), key: key))
+    reject(try vault.login(profile, key: AuthVault.generate_key()))
+    let client = SSHClient(vault: vault, ssh_directory: directory, profiles: [profile])
+    try check(client.unattended(profile) { "remote: connected" } == "remote: connected")
+    // Only a refusal deletes the stored login, a network failure keeps it.
+    for kept in [true, false] {
+      do {
+        _ = try client.unattended(profile) { throw AuthError("refused", rejected: !kept) }
+        try check(false)
+      } catch let error as AuthError {
+        try check(kept ? error.description == "refused" : error.description.hasPrefix("refused. Deleted"))
+        try check(error.description.contains("seek ssh allow remote") == !kept)
+      }
+      try check(vault.has_login(profile) == kept)
+    }
+    try vault.forget_login(profile)  // already gone
+    let log = String(decoding: try private_file(directory + "/unattended.log"), as: UTF8.self).split(separator: "\n")
+    try check(log.count == 3 && log.allSatisfy { $0.contains(#/^\d{4}-\d\d-\d\dT\S+ remote: \S/#) })
+    try check(log[0].hasSuffix(" remote: connected") && log[1].hasSuffix(" refused") && log[2].contains("Deleted"))
     let source = directory + "/source"
     try save_private(clear, to: source)
     let pending = directory + "/pending"
@@ -314,6 +355,18 @@ struct SeekAuthTests {
         try check(false)
       } catch let error as AuthError { try check(error.description == "1Password read failed: " + reason) }
     }
+    for (errors, rejected) in [
+      ("curl: (22) The requested URL returned error: 401\n", true),
+      ("curl: (22) The requested URL returned error: 403", true),
+      ("curl: (22) The requested URL returned error: 503", false),
+      ("curl: (28) Connection timed out after 15001 ms", false),
+    ] {
+      let child = AuthProcess.make("/bin/sh", ["-c", "printf '%s' \"$0\" >&2; exit 22", errors])
+      do {
+        _ = try AuthProcess.run(child, failure: "not started", explain: SSHCertificate.failure)
+        try check(false)
+      } catch let error as AuthError { try check(error.rejected == rejected) }
+    }
     for invalid in ["", "\n\(seed)", "pw\r\n\(seed)", "pw\u{0}", longest + "a", String(repeating: "ā", count: 501)] {
       try check(!LoginReference.valid_password(Data(invalid.utf8)))
     }
@@ -354,16 +407,26 @@ struct SeekAuthTests {
     for (prompt, challenge) in [("(user@host) Password: ", "Your OTP:"), ("user@host's password: ", "OTP:")] {
       var prompts = SSHAskpass()
       try check(prompts.failure("").description.contains("before requesting credentials"))
+      try check(!prompts.failure("gateway: Permission denied (password).").rejected)
       try check(!prompts.wants_code(prompt, login: "user@host"))
       try check(
         prompts.failure("secret Permission denied (password).").description
           == "SSH denied password authentication before requesting an OTP")
+      try check(prompts.failure("Permission denied (password).").rejected)
       try check(
         prompts.failure("Authenticated using \"password\" with partial success.").description.contains("accepted"))
       try check(prompts.wants_code("(user@host) \(challenge) ", login: "user@host"))
       try check(prompts.failure("secret").description == "SSH failed after requesting an OTP")
-      reject(try prompts.wants_code(prompt, login: "user@host"))
-      reject(try prompts.wants_code("(user@host) OTP:", login: "user@host"))
+      try check(!prompts.failure("Connection reset").rejected)
+      try check(prompts.failure("Permission denied (keyboard-interactive).").rejected)
+      try check(prompts.failure("disconnect from host: Too many authentication failures").rejected)
+      // Asking again means that the server refused the last answer. Other questions say nothing about it.
+      for (question, rejected) in [(prompt, true), ("(user@host) OTP:", true), ("Verify host key?", false)] {
+        do {
+          _ = try prompts.wants_code(question, login: "user@host")
+          try check(false)
+        } catch let error as AuthError { try check(error.rejected == rejected) }
+      }
     }
     for wrong in [
       "(user@other) Password:", "Verify host key?", "Password:", "user@host's password: text",
@@ -395,7 +458,7 @@ struct SeekAuthTests {
     for name in ["ca", "key", "other"] { try generate(["-t", "ed25519", "-N", "", "-f", name]) }
     try generate(["-s", "ca", "-I", "test", "-n", "user", "-V", "-1m:+1h", "key.pub"])
     let good = try response("key", "key")
-    try check(!keys.valid(directory, user: "user"))
+    try check(keys.validity(directory, user: "user") == nil)
     reject(try install(good + Data("# extra line\n".utf8)))
     try install(good)
     let original = try installed()
@@ -404,11 +467,22 @@ struct SeekAuthTests {
     // Swap only the private key. The public key and certificate still match each other.
     let identity = directory + "/" + keys.identity
     try private_file(directory + "/other").write(to: URL(fileURLWithPath: identity))
-    reject(try keys.valid(directory, user: "user"))
+    reject(try keys.validity(directory, user: "user"))
     reject(try keys.install(good, in: directory, user: "user", replacing: revision))
     try check(private_file(identity) == private_file(directory + "/other"))
     try original[0].write(to: URL(fileURLWithPath: identity))
-    try check(keys.valid(directory, user: "user"))
+    let validity = try keys.validity(directory, user: "user")!
+    try check(abs(validity.duration - 3660) <= 60 && validity.contains(Date()))
+    let day = DateInterval(start: Date(timeIntervalSince1970: 0), duration: 86400)
+    for (hour, due, state) in [
+      (0.0, false, "certificate valid until "), (21.9, false, "certificate valid until "),
+      (22.1, true, "renewal due, certificate valid until "), (24, true, "renewal needed"), (30, true, "renewal needed"),
+    ] {
+      let now = day.start + hour * 3600
+      try check(SSHCertificate.renewal_due(day, now: now) == due)
+      try check(SSHCertificate.status(day, now: now).hasPrefix(state))
+    }
+    try check(SSHCertificate.renewal_due(nil) && SSHCertificate.status(nil) == "renewal needed")
     reject(try install(good, user: "use"))
     reject(try install(response("other", "key")))
     reject(try install(Data("invalid".utf8)))
@@ -451,7 +525,22 @@ struct SeekAuthTests {
       try check(code == token.code(step: step))
       return
     }
-    let child = AuthProcess.make(AuthProcess.executable, [directory, "--challenge"])
+    if CommandLine.arguments.last == "--refuse" {
+      try SSHAskpass.send(Data("user@host's password: ".utf8), to: .standardInput)
+      _ = try SSHAskpass.receive(.standardInput)
+      FileHandle.standardError.write(Data("user@host: Permission denied (password).\n".utf8))
+      exit(255)
+    }
+    let refused = try answer("--refuse", directory, token: token)
+    try check(refused.error?.rejected == true && !refused.prompts.sent_code)
+    let accepted = try answer("--challenge", directory, token: token)
+    try check(accepted.error == nil && accepted.prompts.sent_password && accepted.prompts.sent_code)
+  }
+
+  static func answer(_ mode: String, _ directory: String, token: Token) throws -> (
+    prompts: SSHAskpass, error: AuthError?
+  ) {
+    let child = AuthProcess.make(AuthProcess.executable, [directory, mode])
     var pair = [Int32](repeating: -1, count: 2)
     try check(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
     let parent = FileHandle(fileDescriptor: pair[0], closeOnDealloc: true)
@@ -462,10 +551,12 @@ struct SeekAuthTests {
     try child.run()
     try input.close()
     var prompts = SSHAskpass()
-    try prompts.respond(
-      to: child, channel: parent, diagnostics: messages.fileHandleForReading,
-      login: "user@host", password: Data("dummy".utf8), renewal: Renewal(directory: directory, token: token))
-    try check(prompts.sent_password && prompts.sent_code)
+    do {
+      try prompts.respond(
+        to: child, channel: parent, diagnostics: messages.fileHandleForReading,
+        login: "user@host", password: Data("dummy".utf8), renewal: Renewal(directory: directory, token: token))
+    } catch let error as AuthError { return (prompts, error) }
+    return (prompts, nil)
   }
 
   static func approval_focus() async throws {

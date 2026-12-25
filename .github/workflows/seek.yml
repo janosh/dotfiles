@@ -1,0 +1,38 @@
+name: Seek
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: &seek_files
+      - apps/seek/**
+      - tests/*seek*
+      - .github/workflows/seek.yml
+  push:
+    branches: [main]
+    paths: *seek_files
+
+permissions:
+  contents: read
+
+jobs:
+  # Seek's tests and the Swift hooks, which the Linux job in ci.yml skips
+  seek:
+    runs-on: xcode-27 # has macOS 27, macos-latest is still on 26
+    env:
+      UV_NO_PROJECT: '1'
+
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v7
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.1
+
+      - name: Install fd
+        run: brew install fd
+
+      - name: Run Swift and plist hooks
+        run: uvx prek run --all-files swift-format swift-warnings plutil
+
+      - name: Run Seek tests
+        run: uv run --with pytest pytest tests/test_seek.py

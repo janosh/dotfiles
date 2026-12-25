@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 struct SSHProfile: Codable, Equatable {
@@ -8,6 +9,7 @@ struct SSHProfile: Codable, Equatable {
 
   let name: String
   let login: String
+  var account: String?  // sign-in address of the 1Password account that holds the login, else all are searched
   let issuer: String
   let domain: String
   let access: Access
@@ -18,6 +20,12 @@ struct SSHProfile: Codable, Equatable {
     case .master(_, let hosts, let gateway, let extra):
       return [gateway].compactMap { $0 } + hosts + (extra ?? [])
     }
+  }
+
+  func fingerprint() throws -> Data {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = .sortedKeys
+    return Data(SHA256.hash(data: try encoder.encode(self)))
   }
 
   func missing_masters(_ target: String, connected: (String) throws -> Bool) throws -> [String] {
@@ -51,7 +59,7 @@ struct SSHProfile: Codable, Equatable {
           (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 95
         }
     }
-    var commands: Set<String> = ["status", "renew", "verify"]
+    var commands: Set<String> = ["status", "renew", "verify", "allow", "forget"]
     var issuers = Set<String>(), identities = Set<String>()
     for (index, profile) in profiles.enumerated() {
       let invalid = AuthError("Invalid or conflicting SSH profile at entry \(index + 1) in config.json")
@@ -60,7 +68,7 @@ struct SSHProfile: Codable, Equatable {
       let targets = Set(aliases + [profile.name])
       guard targets.allSatisfy(valid), commands.isDisjoint(with: targets),
         aliases.count == Set(aliases).count, aliases == [profile.name] || !aliases.contains(profile.name),
-        valid_hostname(profile.domain), Token.valid_issuer(profile.issuer),
+        valid_hostname(profile.domain), profile.account.map(valid_hostname) ?? true, Token.valid_issuer(profile.issuer),
         !profile.issuer.isEmpty, profile.issuer == profile.issuer.trimmingCharacters(in: .whitespaces),
         issuers.insert(profile.issuer.lowercased()).inserted
       else { throw invalid }

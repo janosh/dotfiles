@@ -65,7 +65,7 @@ func recorded_hotkey(_ event: NSEvent) -> Hotkey? {
 final class SettingsWindow: NSObject, NSWindowDelegate {
   unowned let controller: Controller
   let window = NSWindow(
-    contentRect: NSRect(x: 0, y: 0, width: 590, height: 514), styleMask: [.titled, .closable], backing: .buffered,
+    contentRect: NSRect(x: 0, y: 0, width: 590, height: 544), styleMask: [.titled, .closable], backing: .buffered,
     defer: true)
   lazy var shortcut = NSButton(title: "", target: self, action: #selector(record_shortcut))
   lazy var editor = NSButton(title: "", target: self, action: #selector(choose_editor))

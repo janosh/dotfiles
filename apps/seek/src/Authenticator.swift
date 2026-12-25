@@ -7,7 +7,8 @@ import Security
 // Errors cross the CLI/UI boundary. Keep command output, secrets and server messages out of them.
 struct AuthError: Error, CustomStringConvertible {
   let description: String
-  init(_ message: String) { description = message }
+  let rejected: Bool  // the server refused the login, so repeating it risks a lockout
+  init(_ message: String, rejected: Bool = false) { (description, self.rejected) = (message, rejected) }
 }
 
 func authorize(_ reason: String) async throws {
@@ -251,6 +252,48 @@ struct AuthVault {
       let key = SecKeyCreateWithData(bytes as CFData, attributes as CFDictionary, nil)
     else { throw AuthError("Cannot unlock the local Keychain item (OSStatus \(status))") }
     return (key, try Self.open(data.dropFirst(32), key: key))
+  }
+
+  // === Logins for unattended SSH ===
+
+  func login_path(_ profile: SSHProfile) -> String { directory + "/login-\(profile.name).enc" }
+
+  func has_login(_ profile: SSHProfile) -> Bool { FileManager.default.fileExists(atPath: login_path(profile)) }
+
+  // The fingerprint ties a password to the profile its owner approved, so that editing config.json
+  // cannot redirect it. It does not cover ~/.ssh/config or known_hosts.
+  func login(_ profile: SSHProfile, key: SecKey) throws -> Data? {
+    guard has_login(profile) else { return nil }
+    var clear = try Self.open(private_file(login_path(profile)), key: key)
+    defer { clear.resetBytes(in: 0..<clear.count) }
+    let fingerprint = try profile.fingerprint()
+    guard clear.starts(with: fingerprint) else {
+      throw AuthError(
+        "The \(profile.name) target changed. Run seek ssh allow \(profile.name) to approve it again, "
+          + "or seek ssh forget \(profile.name) to use 1Password.")
+    }
+    return Data(clear.dropFirst(fingerprint.count))
+  }
+
+  func save_login(_ password: Data, for profile: SSHProfile, key: SecKey) throws {
+    var clear = try profile.fingerprint() + password
+    defer { clear.resetBytes(in: 0..<clear.count) }
+    let sealed = try Self.seal(clear, key: key)
+    try forget_login(profile)
+    try save_private(sealed, to: login_path(profile))
+  }
+
+  func forget_login(_ profile: SSHProfile) throws {
+    guard unlink(login_path(profile)) == 0 || errno == ENOENT else {
+      throw AuthError("Cannot delete the stored login")
+    }
+  }
+
+  func login_log() throws -> FileHandle {
+    let flags = O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC
+    let descriptor = Darwin.open(directory + "/unattended.log", flags, 0o600)
+    guard descriptor >= 0 else { throw AuthError("Cannot open the log of unattended logins") }
+    return FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
   }
 
   func import_file(_ source: String) throws -> Int {

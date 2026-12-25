@@ -1,6 +1,6 @@
-import CryptoKit
 import Darwin
 import Foundation
+import Security
 
 // Only fixed executables receive data over pipes. No passwords in arguments, environment or diagnostics.
 struct AuthProcess {
@@ -20,7 +20,7 @@ struct AuthProcess {
 
   static func run(
     _ child: Process, input: Data? = nil, failure: String, relay_status: Bool = false,
-    explain: ((String) -> String)? = nil  // turns stderr into the failure
+    explain: ((String) -> AuthError)? = nil  // turns stderr into the failure
   ) throws -> Data {
     let output = Pipe(), errors = Pipe()
     child.standardOutput = output
@@ -41,7 +41,7 @@ struct AuthProcess {
           throw AuthError(String(message.dropFirst(6)).trimmingCharacters(in: .newlines))
         }
         // the child has exited, so this is all it wrote
-        throw AuthError(explain?(String(decoding: errors.fileHandleForReading.availableData, as: UTF8.self)) ?? failure)
+        throw explain?(String(decoding: errors.fileHandleForReading.availableData, as: UTF8.self)) ?? AuthError(failure)
       }
       return data
     } catch let error as AuthError { throw error } catch {
@@ -50,13 +50,13 @@ struct AuthProcess {
     }
   }
 
+  static var is_worker: Bool { ProcessInfo.processInfo.environment["SEEK_SSH_SESSION"] == "1" }
+
   // Only the one-shot child detaches from the caller's terminal. Only status text leaves it.
   static func session(_ arguments: [String], profile: SSHProfile, perform: () throws -> String) throws -> String {
     // Both processes resolve the alias. Stop if the target changed before the worker started.
-    let encoder = JSONEncoder()
-    encoder.outputFormatting = .sortedKeys
-    let fingerprint = Data(SHA256.hash(data: try encoder.encode(profile)))
-    if ProcessInfo.processInfo.environment["SEEK_SSH_SESSION"] == "1" {
+    let fingerprint = try profile.fingerprint()
+    if is_worker {
       guard try FileHandle.standardInput.readToEnd() == fingerprint else {
         throw AuthError("SSH target changed while starting the request")
       }
@@ -127,20 +127,21 @@ struct LoginReference {
   }
 
   // Lists names and IDs only, no secrets.
-  func find() throws -> (account: String, path: String) {
+  func find(in account: String?) throws -> (account: String, path: String) {
     func list<Row: Decodable>(_ arguments: [String]) throws -> [Row] {
       let data = try Self.op(arguments + ["--format", "json"])
       do { return try JSONDecoder().decode([Row].self, from: data) } catch {
         throw AuthError("Cannot read the list from the 1Password CLI")
       }
     }
-    let accounts: [Account] = try list(["account", "list"])
+    // naming the account spares the approvals of the others
+    let accounts = try account.map { [Account(url: $0, user_uuid: $0)] } ?? list(["account", "list"])
     return try locate(
       in: accounts.map { ($0, try list(["item", "list", "--categories", "Login", "--account", $0.user_uuid])) })
   }
 
-  func read(verify: Bool) throws -> Data {
-    let (account, path) = try find()
+  func read(in account: String?, verify: Bool) throws -> Data {
+    let (account, path) = try find(in: account)
     let command = verify ? ["inject"] : ["read", "--no-newline", "op://\(path)/\(field)"]
     let template = "{{ op://\(path)/\(field)?attribute=type }}\n{{ op://\(path)/one-time password?attribute=otp }}"
     return try Self.op(command + ["--account", account], input: verify ? Data(template.utf8) : nil)
@@ -153,10 +154,10 @@ struct LoginReference {
   }
 
   // op names the account, vault, item or field it could not read, never a value.
-  static func failure(_ errors: String) -> String {
+  static func failure(_ errors: String) -> AuthError {
     let line = errors.split(whereSeparator: \.isNewline).last { $0.hasPrefix("[ERROR] ") }
     let reason = line.map { $0.split(separator: " ", maxSplits: 3).last! } ?? "Check approval and app integration."
-    return "1Password read failed: \(reason)"
+    return AuthError("1Password read failed: \(reason)")
   }
 
   static func valid_password(_ data: Data) -> Bool {
@@ -183,7 +184,7 @@ struct SSHClient {
   let profiles: [SSHProfile]
 
   func verify(_ profile: SSHProfile) throws -> String {
-    let data = try LoginReference(profile.login).read(verify: true)
+    let data = try LoginReference(profile.login).read(in: profile.account, verify: true)
     // Timestamp before Keychain approval, which can take longer than the code's lifetime.
     let received = epoch_seconds()
     try LoginReference.compare(data, token: vault.token(profile), received: received)
@@ -191,10 +192,60 @@ struct SSHClient {
   }
 
   func with_login(_ profile: SSHProfile, _ work: (Data, Renewal) throws -> String) throws -> String {
-    var password = try LoginReference(profile.login).read(verify: false)
-    defer { password.resetBytes(in: 0..<password.count) }
+    let (key, renewal) = try unlock(profile)
+    return try withExtendedLifetime(renewal) {
+      let stored = try vault.login(profile, key: key)
+      var password = try stored ?? read_password(profile)
+      defer { password.resetBytes(in: 0..<password.count) }
+      if stored == nil { return try work(password, renewal) }
+      return try unattended(profile) { try work(password, renewal) }
+    }
+  }
+
+  // Lock before touching a stored login: no other process may use, replace or delete it meanwhile.
+  private func unlock(_ profile: SSHProfile) throws -> (SecKey, Renewal) {
+    let (key, clear) = try vault.unlock()
+    let token = try Token.unique(profile.issuer, in: Token.parse(clear))
+    return (key, try Renewal(directory: vault.directory, token: token))
+  }
+
+  private func read_password(_ profile: SSHProfile) throws -> Data {
+    let password = try LoginReference(profile.login).read(in: profile.account, verify: false)
     guard LoginReference.valid_password(password) else { throw AuthError("Invalid or multiline 1Password field") }
-    return try work(password, Renewal(directory: vault.directory, token: vault.token(profile)))
+    return password
+  }
+
+  // Nobody watches an unattended login, so one refusal must end it: agents retrying could lock the account.
+  func unattended(_ profile: SSHProfile, _ login: () throws -> String) throws -> String {
+    let log = try vault.login_log()  // no login without a record
+    func record(_ outcome: String) throws {
+      let time = Date().formatted(Date.ISO8601FormatStyle(timeZone: .current))
+      try log.write(contentsOf: Data("\(time) \(profile.name): \(outcome)\n".utf8))
+    }
+    let result: String
+    do { result = try login() } catch let error as AuthError where error.rejected {
+      try vault.forget_login(profile)
+      let refusal = AuthError(
+        "\(error). Deleted the stored \(profile.name) login to avoid a lockout. "
+          + "Check it in 1Password, then run seek ssh allow \(profile.name).")
+      try record("\(refusal)")
+      throw refusal
+    } catch {
+      try record("\(error)")
+      throw error
+    }
+    try record(result)
+    return result
+  }
+
+  func allow(_ profile: SSHProfile) throws -> String {
+    let (key, renewal) = try unlock(profile)
+    try withExtendedLifetime(renewal) {
+      var password = try read_password(profile)
+      defer { password.resetBytes(in: 0..<password.count) }
+      try vault.save_login(password, for: profile, key: key)
+    }
+    return "\(profile.name): unattended login allowed until you run seek ssh forget \(profile.name)"
   }
 
   struct Config {
@@ -297,8 +348,8 @@ struct SSHClient {
       switch profile.access {
       case .certificate(let identity, _):
         let keys = SSHCertificate(identity: identity)
-        let valid = try keys.valid(ssh_directory, user: Config(profile.name, profile: profile).user)
-        states.append((profile.name, valid ? "certificate valid" : "renewal needed"))
+        let validity = try keys.validity(ssh_directory, user: Config(profile.name, profile: profile).user)
+        states.append((profile.name, SSHCertificate.status(validity)))
       case .master:
         for host in profile.aliases {
           states.append((host, try masters[host].connected() ? "master up" : "master down"))

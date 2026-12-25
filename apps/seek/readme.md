@@ -23,17 +23,19 @@ Run `seek ssh --help` to list the configured profiles and aliases. In the panel,
 
 | Command | Behavior |
 | --- | --- |
-| `seek ssh status` | Check local certificates and control sockets. The CLI accepts `--json`. |
-| `seek ssh <alias>` | Start a missing master and its gateway, or replace a missing or expired certificate. |
+| `seek ssh status` | Check local certificates, when they expire, and control sockets. The CLI accepts `--json`. |
+| `seek ssh <alias>` | Start a missing master and its gateway, or replace a certificate that is missing, expired or in the last twelfth of its lifetime (2 of 24 hours). |
 | `seek ssh <profile>` | For a group, start its gateway and default hosts in order. |
 | `seek ssh renew <profile>` | Explicitly replace a certificate even if it is valid. |
 | `seek ssh verify <profile>` | Check the password field type and compare the local OTP with 1Password. This does not log in to the server. |
+| `seek ssh allow <profile>` | Approve once to let Seek log in to this profile without asking again. |
+| `seek ssh forget <profile>` | Delete the stored login, so that 1Password asks again. |
 
 ### Add an SSH target
 
 1. Set up aliases in `~/.ssh/config`. Check them with `ssh -G <alias>` and verify the host keys independently. Seek uses the SSH username. The resolved hostname must be a subdomain of the profile's `domain`.
 2. Enable [1Password CLI integration](https://www.1password.dev/cli/app-integration) at `/opt/homebrew/bin/op`. Enter the name of a login, like `Research`, to use its main password, or `ITEM/SECTION/FIELD` to select a custom field. Seek looks for it in every vault of all signed-in accounts, so it can move between them. If several logins share the name, Seek stops and lists where they are: rename one or enter its ID, which also works for names with a `/`. The verify command also expects a standard one-time password field on the login.
-3. Use **Settings → SSH Targets** or add an object to the `ssh` array. Choose a unique profile name and an issuer that identifies exactly one token in the encrypted authenticator, ignoring case. Use lowercase letters, digits, hyphens and underscores for names and aliases, starting with a letter or digit.
+3. Use **Settings → SSH Targets** or add an object to the `ssh` array. If you have several 1Password accounts, set the optional `account` to the sign-in address of the one with the login (such as `my.1password.com`), so that only that one asks for approval. Choose a unique profile name and an issuer that identifies exactly one token in the encrypted authenticator, ignoring case. Use lowercase letters, digits, hyphens and underscores for names and aliases, starting with a letter or digit.
 4. Check `seek ssh --help` and `seek ssh status --json`. To connect, run `seek ssh gpu && ssh -o BatchMode=yes gpu hostname`, substituting your alias. Stop on failure or denial.
 
 Examples of both supported methods follow.
@@ -50,6 +52,7 @@ Examples of both supported methods follow.
   {
     "name": "office",
     "login": "Office",
+    "account": "my.1password.com",
     "issuer": "Office",
     "domain": "example.net",
     "access": { "certificate": { "identity": "office-key", "endpoint": "https://ca.example.net/issue" } }
@@ -57,9 +60,16 @@ Examples of both supported methods follow.
 ]
 ```
 
-**SSH masters.** Configure a distinct absolute ControlPath for each destination. The port must match the profile. Set `gateway` to an SSH alias if a jump host is required and configure that alias as ProxyJump for each internal host. Custom ProxyCommand routes are unsupported. Use `extra` for aliases that should only start individually. Seek uses OpenSSH askpass over a private socket for the password and OTP. Masters persist for 12 hours.
+**SSH masters.** Configure a distinct absolute ControlPath for each destination. The port must match the profile. Set `gateway` to an SSH alias if a jump host is required and configure that alias as ProxyJump for each internal host. Custom ProxyCommand routes are unsupported. Use `extra` for aliases that should only start individually. Seek uses OpenSSH askpass over a private socket for the password and OTP. Idle masters stay open for the `ControlPersist` time in your SSH configuration.
 
 **SSH certificates.** Use `access.certificate` with an `identity` filename and an HTTPS `endpoint` under the profile's domain. The profile name is the SSH alias. Set `IdentityFile ~/.ssh/<identity>` and `IdentitiesOnly yes`. This method supports services that accept the password followed by the OTP via HTTP Basic authentication and return an unencrypted private key followed by an OpenSSH user certificate. Seek checks the principal, validity dates and all three key files before replacement. Other authentication protocols require a new Swift implementation.
+
+**Unattended logins.** By default 1Password approves every new master or certificate. If the site permits it, `seek ssh allow <profile>` stores the password, encrypted with the vault key, so that agents can connect while you are away.
+
+- Anything running as you can then log in to that profile and, by changing your SSH configuration, obtain the password itself. `seek ssh forget <profile>` deletes the stored login but no copies, so change the password to revoke access fully.
+- The stored login only works for the exact profile you approved. Changing or removing the profile in Settings deletes it, as does a refusal by the server, which avoids a lockout. Run `allow` again afterwards. Before renaming or removing a profile in `config.json`, run `forget`.
+- `seek ssh --help` marks these profiles `[unattended]` and `~/.config/seek/auth/unattended.log` records each login.
+- A new Seek build can ask for Keychain access, which blocks unattended logins until you choose Always Allow.
 
 Each request for credentials runs in a private terminal. 1Password controls approval and the authentication methods available on the Mac. Protect the SSH keys and control sockets while they grant access. A sandboxed agent needs access to 1Password, SSH sockets and the network.
 
@@ -88,7 +98,7 @@ Seek rechecks the Brave executable, top-level page, exact hostname and focused f
 
 Each private `site-<number>.enc` file includes a SHA-256 digest of the token number and hostname for matching before Touch ID. Anyone who can read the file can test hostname guesses. Seek verifies an existing encrypted binding after approval before issuing a code. During first pairing it saves the binding after approval and a successful focus check, before waiting for a fresh code. If focus changes during the wait or Brave rejects the update, the pairing remains available for a retry.
 
-The vault at `~/.config/seek/auth/authenticator.enc` uses P-256 ECIES and AES-GCM. Its private key remains in the login Keychain. Seek retains the original Keychain service identifier so existing vaults need no re-encryption. Touch ID protects inspection, pairing and browser filling in Seek. SSH uses 1Password approval. SSH and Brave share one counter per token number, even after a profile rename. It records only the last time step used. A fresh code can take up to 30 seconds.
+The vault at `~/.config/seek/auth/authenticator.enc` uses P-256 ECIES and AES-GCM. Its private key remains in the login Keychain. Seek retains the original Keychain service identifier so existing vaults need no re-encryption. Touch ID protects inspection, pairing and browser filling in Seek. SSH uses 1Password approval unless you allowed unattended logins. SSH and Brave share one counter per token number, even after a profile rename. It records only the last time step used. A fresh code can take up to 30 seconds.
 
 **Keychain prompts after an update.** Seek asks for Touch ID on each paired fill. macOS separately controls access to the `cluster-login local authenticator` item. With local signing, [Keychain can identify each build by its code hash](https://github.com/apple-oss-distributions/Security/blob/main/securityd/src/clientid.cpp#L1444-L1483), so the first use after an update can also request your Keychain password. [Always Allow](https://support.apple.com/en-gb/guide/mac-help/kychn002/26/mac/26) grants the requesting app ongoing access to that item. Check the app and item names before granting access. To test the current build without a website, run `seek otp check`. Existing site pairings survive updates.
 

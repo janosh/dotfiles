@@ -44,8 +44,9 @@ struct SSHCertificate {
     return versions
   }
 
-  func valid(_ directory: String, user: String) throws -> Bool {
-    guard try !snapshot(directory).isEmpty else { return false }
+  // nil without a key set. The certificate may have expired.
+  func validity(_ directory: String, user: String) throws -> DateInterval? {
+    guard try !snapshot(directory).isEmpty else { return nil }
     let invalid = AuthError("Mismatched or invalid SSH key, certificate or principal")
     let path = directory + "/" + identity
     // Derive from the private file explicitly. A matching .pub and certificate alone are insufficient.
@@ -73,9 +74,24 @@ struct SSHCertificate {
     format.timeZone = TimeZone(secondsFromGMT: 0)
     format.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
     guard let start = format.date(from: String(parts[2])), let end = format.date(from: String(parts[4])),
-      start <= Date()
+      start <= Date(), start <= end
     else { throw invalid }
-    return Date() < end
+    return DateInterval(start: start, end: end)
+  }
+
+  // Renew in the last twelfth of the lifetime (2 h of 24 h), so that access outlasts work about to start.
+  static func renewal_due(_ validity: DateInterval?, now: Date = Date()) -> Bool {
+    guard let validity else { return true }
+    return validity.end.timeIntervalSince(now) < validity.duration / 12
+  }
+
+  static func status(_ validity: DateInterval?, now: Date = Date()) -> String {
+    guard let validity, now < validity.end else { return "renewal needed" }
+    let format = DateFormatter()
+    format.locale = Locale(identifier: "en_US_POSIX")
+    format.dateFormat = "yyyy-MM-dd HH:mm"
+    let state = renewal_due(validity, now: now) ? "renewal due, certificate valid" : "certificate valid"
+    return "\(state) until \(format.string(from: validity.end))"
   }
 
   // Hard links keep the old set available until every staged file is in place.
@@ -128,7 +144,7 @@ struct SSHCertificate {
       try save_private(response.prefix(boundary), to: path)
       try save_private(keygen(["-y", "-P", "", "-f", path]), to: path + ".pub")
       try save_private(Data((certificate + "\n").utf8), to: path + "-cert.pub")
-      guard try valid(stage, user: user) else {
+      guard let validity = try validity(stage, user: user), Date() < validity.end else {
         throw AuthError("SSH certificate service returned an expired certificate")
       }
     } catch {
@@ -137,6 +153,13 @@ struct SSHCertificate {
     }
     try publish(stage, to: directory, replacing: previous)
   }
+
+  static func failure(_ errors: String) -> AuthError {
+    let denied = ["401", "403"].contains { errors.contains("returned error: \($0)") }
+    return AuthError(
+      denied ? "SSH certificate service refused the login" : "SSH certificate service request failed",
+      rejected: denied)
+  }
 }
 
 extension SSHClient {
@@ -144,22 +167,26 @@ extension SSHClient {
     let user = try Config(profile.name, profile: profile).user
     // Validate even for a forced renewal. Never overwrite a partial or mismatched set.
     let previous = try keys.snapshot(ssh_directory)
-    if try keys.valid(ssh_directory, user: user) && !force { return "\(profile.name): certificate still valid" }
-    return try with_login(profile) { password, renewal in
+    let validity = try keys.validity(ssh_directory, user: user)
+    if !force && !SSHCertificate.renewal_due(validity) {
+      return "\(profile.name): \(SSHCertificate.status(validity))"
+    }
+    let outcome = try with_login(profile) { password, renewal in
       let code = try renewal.issue()
       var input = SSHCertificate.curl_input(user: user, password: password, code: code)
       defer { input.resetBytes(in: 0..<input.count) }
       let request = AuthProcess.make(
         "/usr/bin/curl",
         [
-          "-q", "--globoff", "--silent", "--fail", "--proto", "=https", "--connect-timeout", "15", "--max-time", "45",
-          "--max-filesize", "65536", "--data", "", "--config", "-", endpoint,
+          "-q", "--globoff", "--silent", "--show-error", "--fail", "--proto", "=https", "--connect-timeout", "15",
+          "--max-time", "45", "--max-filesize", "65536", "--data", "", "--config", "-", endpoint,
         ])
       var response = try AuthProcess.run(
-        request, input: input, failure: "SSH certificate service request failed. No credentials retried.")
+        request, input: input, failure: "Cannot run curl", explain: SSHCertificate.failure)
       defer { response.resetBytes(in: 0..<response.count) }
       try keys.install(response, in: ssh_directory, user: user, replacing: previous)
-      return "\(profile.name): certificate renewed"
+      return "certificate renewed"
     }
+    return "\(profile.name): \(outcome)"
   }
 }

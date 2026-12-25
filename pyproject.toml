@@ -130,7 +130,7 @@ hooks = [
 
 [[tool.prek.repos]]
 repo = "https://github.com/rvben/rumdl-pre-commit"
-rev = "v0.4.2"
+rev = "v0.4.4"
 hooks = [
   # MD013: line too long
   # MD033: no inline HTML

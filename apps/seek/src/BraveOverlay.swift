@@ -77,7 +77,7 @@ final class BraveOverlay: NSObject {
   private let shortcut = NSTextField(labelWithString: fill_key.label)
   private var hotkey: EventHotKeyRef?
   private var observer: AXObserver?
-  private var pending: DispatchWorkItem?
+  var pending: DispatchWorkItem?
   private var generation = 0
   private var offered: BraveField?
   private var dismissed: BraveField?
@@ -292,6 +292,7 @@ final class BraveOverlay: NSObject {
         preview(panel.isVisible ? "Chooser shown. \(result) Pairing is disabled." : "Chooser could not be shown.")
       }
     }
+    pending?.cancel()
     pending = after(0.14) { [weak self] in self?.refresh() }
   }
 

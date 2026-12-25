@@ -9,27 +9,33 @@ struct SSHAskpass {
 
   mutating func wants_code(_ prompt: String, login: String) throws -> Bool {
     let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-    if !sent_password && (text == "\(login)'s password:" || text == "(\(login)) Password:") {
+    let is_password = ["\(login)'s password:", "(\(login)) Password:"].contains(text)
+    let is_code = ["(\(login)) Your OTP:", "(\(login)) OTP:"].contains(text)
+    if is_password && !sent_password {
       sent_password = true
       return false
     }
-    if !sent_code && ["(\(login)) Your OTP:", "(\(login)) OTP:"].contains(text) {
+    if is_code && !sent_code {
       sent_code = true
       return true
     }
-    throw AuthError("Unexpected or repeated SSH prompt. Stopped without retrying.")
+    // OpenSSH limits prompts per method, so after a refusal the next method asks again.
+    throw AuthError(
+      "Unexpected or repeated SSH prompt. Stopped without retrying.", rejected: is_password || is_code)
   }
 
   func failure(_ messages: String) -> AuthError {
-    if sent_code { return AuthError("SSH failed after requesting an OTP") }
+    let refusals = ["Permission denied (", "Too many authentication failures"]
+    let denied = sent_password && refusals.contains(where: messages.contains)
+    if sent_code { return AuthError("SSH failed after requesting an OTP", rejected: denied) }
     if !sent_password {
       return AuthError("SSH exited before requesting credentials. Check gateway, host key and askpass.")
     }
     if messages.contains("Authenticated using \"password\" with partial success.") {
       return AuthError("SSH accepted the password but stopped before requesting an OTP")
     }
-    if messages.contains("Permission denied (") {
-      return AuthError("SSH denied password authentication before requesting an OTP")
+    if denied {
+      return AuthError("SSH denied password authentication before requesting an OTP", rejected: true)
     }
     return AuthError("SSH failed after the password and before any OTP request")
   }
@@ -110,7 +116,7 @@ extension SSHClient {
     let control = try config.get("controlpath")
     var arguments = [
       "-F", "/dev/null", "-p", try config.get("port"), "-fN", "-S", control, "-oControlMaster=auto",
-      "-oControlPersist=12h",
+      "-oControlPersist=\(try config.get("controlpersist"))",
       "-oServerAliveInterval=60", "-oLogLevel=VERBOSE", "-oStrictHostKeyChecking=yes", "-oConnectTimeout=15",
       "-oNumberOfPasswordPrompts=1", "-oPreferredAuthentications=keyboard-interactive,password",
     ]
@@ -137,7 +143,8 @@ extension SSHClient {
         login: "\(config.user)@\(config.host)", password: password, renewal: renewal)
     } catch {
       if child.isRunning { child.terminate(); child.waitUntilExit() }
-      throw error
+      guard let error = error as? AuthError else { throw error }
+      throw AuthError("\(alias): \(error)", rejected: error.rejected)
     }
     guard try config.connected() else { throw AuthError("\(alias) failed to establish an SSH master") }
   }

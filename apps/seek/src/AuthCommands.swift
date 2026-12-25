@@ -2,6 +2,7 @@ import AppKit
 
 enum AuthCommand: Equatable {
   case status(json: Bool), connect(SSHProfile, String), renew(SSHProfile), verify(SSHProfile)
+  case allow(SSHProfile), forget(SSHProfile)
   case list, check, audit(String), import_file(String), site(Int, String, SiteAction)
 
   static let usage = """
@@ -9,6 +10,7 @@ enum AuthCommand: Equatable {
     seek ssh <profile-or-alias>
     seek ssh renew <certificate-profile>
     seek ssh verify <profile>
+    seek ssh allow|forget <profile>
     seek otp list | check
     seek otp import|audit <export-file>
     seek otp bind|fill <token-number> <exact-hostname>
@@ -27,6 +29,8 @@ enum AuthCommand: Equatable {
       guard let profile = profiles.first(where: { $0.name == args[2] }) else { return nil }
       switch (action, profile.access) {
       case ("verify", _): self = .verify(profile)
+      case ("allow", _): self = .allow(profile)
+      case ("forget", _): self = .forget(profile)
       case ("renew", .certificate): self = .renew(profile)
       default: return nil
       }
@@ -67,6 +71,8 @@ enum AuthCommand: Equatable {
     case .connect(_, let name): return "Ensure SSH access to \(name)"
     case .renew(let profile): return "Replace the \(profile.name) certificate"
     case .verify(let profile): return "Verify \(profile.name) with 1Password"
+    case .allow(let profile): return "Allow unattended \(profile.name) logins"
+    case .forget(let profile): return "Require approval for \(profile.name) logins"
     case .list: return "Show authenticator accounts"
     case .check: return "Verify the encrypted authenticator"
     case .audit: return "Compare the export with the vault"
@@ -88,6 +94,16 @@ enum AuthCommand: Equatable {
       }
     case .verify(let profile):
       return try AuthProcess.session(["verify", profile.name], profile: profile) { try ssh.verify(profile) }
+    case .allow(let profile):
+      // Ask in the process that stores the login: a caller can set the worker's environment itself.
+      if AuthProcess.is_worker {
+        try await authorize(
+          "let anything running as you log in to \(profile.name) (\(profile.domain)) without approval")
+      }
+      return try AuthProcess.session(["allow", profile.name], profile: profile) { try ssh.allow(profile) }
+    case .forget(let profile):
+      try vault.forget_login(profile)
+      return "\(profile.name): logins need 1Password approval"
     case .list: return try await vault.inspect(list: true)
     case .check: return try await vault.inspect(list: false)
     case .audit(let path): return try await vault.inspect(list: false, original: path)
@@ -109,7 +125,9 @@ func run_auth_cli(_ args: [String]) -> Never {
     profiles = args.first == "otp" ? [] : try SeekConfig.read().ssh
     if args.count == 1 || args == ["ssh", "--help"] || args == ["otp", "--help"] {
       print(AuthCommand.usage)
-      for profile in profiles { print("  " + profile.help) }
+      for profile in profiles {
+        print("  " + profile.help + (AuthVault.local.has_login(profile) ? " [unattended]" : ""))
+      }
       exit(0)
     }
     guard let parsed = AuthCommand(args, profiles: profiles) else { fail(AuthCommand.usage, status: 2) }

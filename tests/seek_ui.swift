@@ -80,6 +80,7 @@ func run_ui_check(_ controller: Controller) -> Never {
   controller.indexer.use(index)
   print("deferred hidden search:", controller.results_index == nil && controller.generation.current() == generation)
   check_editing(controller)
+  check_known_dates()
   let indexer = controller.indexer
   // as if a scan ran, so that new excludes only queue one
   indexer.scan = (Process(), [])
@@ -191,11 +192,13 @@ func run_ui_check(_ controller: Controller) -> Never {
   overlay.preview = nil
   precondition(menu.numberOfItems == 0 && !overlay.panel.isVisible)
   overlay.present(field, frame: anchor, choices: [3, 5])
+  overlay.pending?.cancel()  // a slow click must not let it look for the field
   let fill = buttons.first { $0.title == "Fill code · Token 3" }!
   let next = buttons.first { $0.toolTip == "Next token" }!
   precondition(!next.isHidden)
   next.performClick(nil)
   overlay.present(field, frame: anchor, choices: [3, 5])
+  overlay.pending?.cancel()
   precondition(fill.title == "Fill code · Token 5")
   next.performClick(nil)
   precondition(fill.title == "Fill code · Token 3")
@@ -245,13 +248,16 @@ func run_ui_check(_ controller: Controller) -> Never {
   pane.domain.stringValue = "example.org"
   pane.issuer.stringValue = "Office"
   pane.login.stringValue = "Office"
+  pane.account.stringValue = "home.example"
   pane.hosts.stringValue = "gpu, cpu"
   pane.change_method()
   controller.show_results([], in: index, query: "ssh gpu", match_count: 0)
   pane.save_target()
   precondition(controller.results_index == nil)
   var disk = try! SeekConfig.read(url.path)
-  precondition(disk.ssh.first?.aliases == ["gpu", "cpu"] && disk.index_excludes.count == 4)
+  precondition(
+    disk.ssh.first?.aliases == ["gpu", "cpu"] && disk.ssh[0].account == "home.example" && disk.index_excludes.count == 4
+  )
   precondition(pane.view.bounds.contains(pane.save.convert(pane.save.bounds, to: pane.view)))
   controller.folder_scan = FolderScan(root: "/old")
   for (query, title) in [
@@ -319,6 +325,15 @@ func run_ui_check(_ controller: Controller) -> Never {
   wait_for_change { !pane.save.isEnabled }
   pane.reload()
   precondition(pane.name.stringValue == "external" && pane.method.indexOfSelectedItem == 1)
+  // Saving a target deletes its stored login, but only if something changed.
+  let vault = AuthVault.local, target = external[0]
+  try! FileManager.default.createDirectory(atPath: vault.directory, withIntermediateDirectories: true)
+  try! save_private(Data("sealed".utf8), to: vault.login_path(target))
+  pane.save_target()
+  precondition(vault.has_login(target))
+  pane.login.stringValue = "Other"
+  pane.save_target()
+  precondition(!vault.has_login(target))
   controller.config_watch = nil
   try! FileManager.default.removeItem(at: folder)
   exit(0)
@@ -354,8 +369,9 @@ private func check_editing(_ controller: Controller) {
   precondition(
     controller.press("moveDown:") && controller.selected_path == paths[1] && controller.press("deleteWordBackward:"))
   precondition(shows("one.txt") && Array(controller.usage.keys) == [paths[0]])
+  precondition(controller.status.stringValue.hasPrefix("Removed 1 item"))
   undo.undo()
-  wait_for_change { shows("one.txt", "two.txt") }
+  wait_for_change { shows("one.txt", "two.txt") && !controller.status.stringValue.contains("Removed") }
 
   for query in ["alpha", "beta", "alpha", " ", "otp list"] { controller.remember_query(query) }
   precondition(controller.query_history == ["alpha", "beta"])
@@ -376,20 +392,19 @@ private func check_editing(_ controller: Controller) {
 
   controller.set_query(".txt -six")
   wait_for_change { controller.results_query == ".txt -six" && controller.n_rows == 2 }
-  unlink(paths[0])
-  unlink(paths[1])
   // nothing picked yet, so it only edits the query
-  precondition(controller.press("deleteToBeginningOfLine:") && !controller.status.stringValue.contains("trash"))
+  precondition(controller.press("deleteToBeginningOfLine:") && !controller.status.stringValue.contains("Trash"))
   for (key, n_selected) in [("moveDown", 2), ("moveUp", 1), ("moveDown", 2)] {
     precondition(controller.press(key + "AndModifySelection:") && controller.selected_paths.count == n_selected)
   }
-  precondition(controller.press("deleteToBeginningOfLine:") && controller.status.stringValue.hasPrefix("Cannot trash"))
-  precondition(controller.n_rows == 2)
+  check_trash(controller, controller.selected_paths)
 
   controller.show_content_results(.success(index), query: "?six")
   precondition(shows("one.txt", "two.txt", "six.txt"))
   controller.table.selectRowIndexes([2], byExtendingSelection: false)
   let width = controller.panel.frame.width
+  controller.status.stringValue = String(repeating: "long ", count: 99)
+  controller.panel.layoutIfNeeded()
   for shown in [true, false] {
     controller.toggle_preview()
     precondition(controller.panel.frame.width == width + (shown ? preview_width + 6 : 0))
@@ -406,6 +421,52 @@ private func check_editing(_ controller: Controller) {
   precondition(controller.press("cancelOperation:") && controller.generation.current() != generation)  // hidden
 }
 
+// `paths` are the two rows. They go to a stand-in, never the real Trash.
+private func check_trash(_ controller: Controller, _ paths: [String]) {
+  let files = FileManager.default, trash = NSHomeDirectory() + "/trash"
+  let trashed = paths.map { trash + "/" + ($0 as NSString).lastPathComponent }
+  let there = { (paths + trashed).map(files.fileExists) }, undo = controller.panel.undoManager!
+  func trash_both(rows: Int, there left: [Bool], _ shown: String...) {
+    wait_for_change { controller.n_rows == 2 }
+    controller.table.selectRowIndexes([0, 1], byExtendingSelection: false)
+    precondition(controller.press("deleteToBeginningOfLine:"))
+    precondition(
+      controller.n_rows == rows && there() == left && shown.allSatisfy(controller.status.stringValue.contains))
+  }
+  try! files.createDirectory(atPath: trash, withIntermediateDirectories: false)
+  controller.trash = { url in
+    let target = URL(fileURLWithPath: trash + "/" + url.lastPathComponent)
+    try files.moveItem(at: url, to: target)
+    return target
+  }
+  trash_both(rows: 0, there: [false, false, true, true], "Moved 2 items to Trash", "0 matches")
+  controller.run_search()  // as any change to the index does
+  wait_for_change { controller.n_rows == 2 && controller.status.stringValue.hasPrefix("Moved 2 items to Trash") }
+  try! Data("newer".utf8).write(to: URL(fileURLWithPath: paths[0]))  // undo must not replace it
+  undo.undo()
+  controller.run_search()
+  wait_for_change { controller.n_rows == 2 && controller.status.stringValue.contains("Cannot restore one.txt") }
+  precondition(files.contents(atPath: paths[0]) == Data("newer".utf8) && there() == [true, true, true, false])
+
+  unlink(trashed[0])
+  unlink(paths[1])
+  trash_both(rows: 1, there: [false, false, true, false], "Moved one.txt to Trash", "Cannot trash two.txt")
+  precondition(controller.selected_path == paths[1])
+  undo.undo()
+  wait_for_change { controller.n_rows == 2 }  // the search ranks by the files' dates
+  rename(paths[0], paths[1])
+  trash_both(rows: 2, there: [false, true, false, false], "Cannot trash one.txt")  // stops at the first failure
+}
+
+// A known index gives its dates, but for drives and those it lacks.
+private func check_known_dates() {
+  let text = Array("/a\n/Volumes/none/b\n/usr/bin/true\n".utf8)
+  let known = PathIndex(bytes: text), built = PathIndex(bytes: text + Array("/usr/bin/env\n".utf8))
+  for idx in 0..<2 { known.store.stats.base[idx].modified = 7 }
+  built.fill_stats(from: known)
+  precondition((0..<4).map { min(8, built.store.stats.base[$0].modified) } == [7, 0, 8, 8])
+}
+
 // Indexes as the app does, then changes `folder` and prints whether the index followed. Tests run it with a
 // throwaway home and Settings that exclude most of the disk.
 func run_live_check(_ folder: String, _ controller: Controller) -> Never {
@@ -416,6 +477,7 @@ func run_live_check(_ folder: String, _ controller: Controller) -> Never {
     print(step, done(), indexer.failure ?? "")
   }
   let has = { (name: String) in indexer.index?.find("\(folder)/\(name)") != nil }
+  let old_stat = { indexer.index.flatMap { index in index.find("\(folder)/old").map { index.store.stats.base + $0 } } }
   let settled = { indexer.scan == nil && indexer.pending.is_empty && !indexer.patching }
   controller.config.index_excludes = flag_values(CommandLine.arguments, "--exclude")
   controller.build_panel()
@@ -426,18 +488,20 @@ func run_live_check(_ folder: String, _ controller: Controller) -> Never {
   wait("patched") { has("new") }
   let past = Date(timeIntervalSinceNow: -30 * 86400)
   try! FileManager.default.setAttributes([.modificationDate: past], ofItemAtPath: "\(folder)/old")
-  wait("dated") {
-    guard let index = indexer.index, let idx = index.find("\(folder)/old") else { return false }
-    return index.store.stats.base[idx].modified == Int(past.timeIntervalSince1970)
-  }
+  wait("dated") { old_stat()?.pointee.modified == Int(past.timeIntervalSince1970) }
   // macOS can report a file twice: during the scan below, that would patch the index once more
   RunLoop.main.run(until: Date(timeIntervalSinceNow: 3))
   let patched = indexer.index
-  indexer.dirty = []  // reuse the scan even if macOS dropped events meanwhile
+  old_stat()!.pointee.size = 7  // no event tells of it
+  (indexer.dirty, indexer.full) = ([], false)  // reuse the scan even if macOS dropped events meanwhile
   indexer.reindex([])
   wait("kept by a reindex that reuses the old scan") { indexer.index !== patched && has("new") && settled() }
+  print("dates taken over", old_stat()?.pointee.size == 7, "")
   indexer.reindex()
   wait("every change counts during a scan") { indexer.watch_queue.sync { indexer.filter.scanning } }
+  indexer.reindex([])  // drops what the running scan reads, dates included
+  wait("dates read again") { settled() && old_stat()?.pointee.size == 0 }
+  indexer.reindex()
   unlink("\(folder)/old")
   wait("removed during a scan") { !has("old") && has("new") && settled() }
   let interval = indexer.full_scan_interval
@@ -447,5 +511,12 @@ func run_live_check(_ folder: String, _ controller: Controller) -> Never {
   wait("scanned") { settled() }
   let scanned = indexer.last_full_scan
   wait("scanned again by itself") { indexer.last_full_scan != scanned && settled() }
+  indexer.full = false
+  let many = Set((0...live_patch_max).map { "/x/\($0)" })
+  for rescans: Set<String> in [[], ["/y"]] {
+    indexer.follow(LiveChanges(paths: many, rescans: rescans, touched: ["/t"]))
+    let pending = indexer.pending
+    print("overflow", indexer.full != rescans.isEmpty && pending.paths.isEmpty && pending.touched == ["/t"], "")
+  }
   exit(0)
 }

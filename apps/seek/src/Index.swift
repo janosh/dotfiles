@@ -643,12 +643,17 @@ final class PathIndex: @unchecked Sendable {
     return stat.modified != 0 && Int(now) - stat.modified > live_stat_age ? stat : nil
   }
 
-  // Stats every path, in ~4 CPU-s for half a million (more threads take more). Only for an index not in use yet.
-  func fill_stats() {
+  // Stats every path, in ~4 CPU-s for half a million (more threads take more), or takes over what is `known`
+  // but for drives, which can change while unplugged. Only for an index not in use yet.
+  func fill_stats(from known: PathIndex? = nil) {
     let n_parts = 2
     DispatchQueue.concurrentPerform(iterations: n_parts) { part in
       let scratch = Scratch(self)
       for idx in count * part / n_parts..<count * (part + 1) / n_parts {
+        if let known, case let path = path(idx), !path.hasPrefix("/Volumes/"), let old = known.find(path) {
+          store.stats.base[idx] = known.store.stats.base[old]
+          if store.stats.base[idx].modified != 0 { continue }
+        }
         store.stats.base[idx] = FileStat(scratch.c_path(load(entries[idx], into: scratch))) ?? FileStat()
       }
     }

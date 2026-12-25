@@ -47,6 +47,9 @@ scan() {
 cache=$out_path.parts
 mkdir -p "$cache"
 tmp_path=$out_path.tmp.$$
+for stale in "$out_path".tmp.[0-9]*(N); do  # a killed scan can't clean up, name ends in its PID
+  kill -0 "${stale##*.}" 2>/dev/null || rm -f "$stale"
+done
 trap 'rm -f "$tmp_path"' EXIT
 trap 'trap - TERM; rm -f "$tmp_path"; kill -TERM $$' TERM  # eject cancels the shell and fd
 reuse=$'\n'${SEEK_REUSE:-}$'\n'

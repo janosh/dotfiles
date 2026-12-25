@@ -26,7 +26,8 @@ func run_build_cli(_ args: [String]) -> Never {
   let usage = (try? load_usage(flag_value(args, "--usage") ?? default_usage_path)) ?? [:]
   or_fail("cannot build \(args[flag + 2])") {
     let index = try PathIndex.open(args[flag + 1], opened: Array(usage.keys))
-    index.fill_stats()
+    // else the app fills in those it knows
+    if ProcessInfo.processInfo.environment["SEEK_KNOWS_DATES"] == nil { index.fill_stats() }
     try index.save(to: args[flag + 2])
   }
   exit(0)
