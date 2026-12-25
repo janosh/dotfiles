@@ -127,12 +127,9 @@ final class ResultCell: NSTableCellView {
 
   init() {
     super.init(frame: .zero)
-    remove.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "Remove from recents")
-    remove.isBordered = false
-    remove.contentTintColor = .tertiaryLabelColor
-    remove.refusesFirstResponder = true  // typing stays in the search field
-    remove.toolTip = "Remove from recents (⌥⌫)"
+    remove.show_cross("Remove")
     remove.isHidden = true
+    icon.unregisterDraggedTypes()  // else it would take files dropped on the drawer
     detail.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
     detail.alignment = .right
     for label in [title, subtitle] {
@@ -180,6 +177,12 @@ let match_color = NSColor(name: nil) { appearance in
   appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
     ? NSColor.controlAccentColor.blended(withFraction: 0.25, of: .white) ?? .controlAccentColor
     : NSColor.controlAccentColor.blended(withFraction: 0.35, of: .black) ?? .controlAccentColor
+}
+// In dark mode, a tint as light as the panel would leave the text on a selected row hard to read.
+let selection_color = NSColor(name: nil) { appearance in
+  appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+    ? (NSColor.controlAccentColor.blended(withFraction: 0.5, of: .black) ?? .controlAccentColor).withAlphaComponent(0.7)
+    : NSColor.controlAccentColor.withAlphaComponent(0.18)
 }
 let title_match_style = title_style.merging([
   .font: NSFont.systemFont(ofSize: 14, weight: .bold), .foregroundColor: match_color,
@@ -235,18 +238,18 @@ let help_sections: [(title: String, rows: [(syntax: String, meaning: String)])] 
     "Keys and actions",
     [
       ("↩\u{FE0E}  ⌘↩\u{FE0E}", "open / reveal in Finder"),
-      ("⌘E", "open in your editor"),
+      ("⌘E  ⌘O", "open in your editor / another app"),
+      ("⌘R", "rename"),
       ("⌘C  ⌘⇧C", "copy path / copy file"),
-      ("⌘⌫  ⌘Z", "move to Trash / put back"),
+      ("⌘⌫  ⌘Z", "move to Trash / undo"),
       ("⌥⌫  ⌘⇧⌫", "remove from / clear recents and history"),
       ("⌘Y  ⌘P", "Quick Look / preview pane"),
       ("⇧↑  ⇧↓", "select several results"),
       ("⌘1–9", "open the nth visible result"),
       ("⇥  ⇧⇥", "search inside a folder / its parent"),
       ("↑", "earlier searches (in an empty field)"),
-      ("⌘/  Esc", "this help / close"),
-      ("⌘,", "settings"),
-      ("ssh", "status · ssh <alias> to renew access"),
+      ("⌘/  ⌘,", "this help / settings"),
+      ("ssh", "status · ssh <alias> opens a shell"),
       ("otp", "accounts · otp check to verify"),
       ("otp fill", "token number + paired Brave host"),
     ]
@@ -297,6 +300,45 @@ extension NSView {
   }
 }
 
+extension NSVisualEffectView {
+  func round_corners() {
+    material = .popover
+    state = .active
+    // A mask image, not a clipped layer: the material and the window shadow then follow the rounded
+    // shape, where a layer corner radius left the square's corners lighter. The cap insets keep the
+    // corners as the image stretches.
+    let radius: CGFloat = 14
+    let mask = NSImage(size: NSSize(width: 2 * radius + 1, height: 2 * radius + 1), flipped: false) { rect in
+      NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
+      return true
+    }
+    mask.capInsets = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: radius)
+    maskImage = mask
+  }
+}
+
+extension NSButton {
+  func show_cross(_ description: String) {
+    image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: description)
+    isBordered = false
+    contentTintColor = .tertiaryLabelColor
+    refusesFirstResponder = true  // typing stays in the search field
+  }
+}
+
+final class ActionItem: NSMenuItem {
+  private let run: () -> Void
+
+  init(_ title: String, run: @escaping () -> Void) {
+    self.run = run
+    super.init(title: title, action: #selector(pick), keyEquivalent: "")
+    target = self
+  }
+
+  required init(coder: NSCoder) { fatalError("not used") }
+  @objc private func pick() { run() }
+}
+
 func small_note(_ text: String = "") -> NSTextField {
   let note = NSTextField(wrappingLabelWithString: text)
   note.font = .systemFont(ofSize: 11)
@@ -323,7 +365,7 @@ final class ResultRow: NSTableRowView {
   override func mouseExited(with event: NSEvent) { hovered = false }
 
   override func drawSelection(in dirtyRect: NSRect) {
-    NSColor.controlAccentColor.withAlphaComponent(0.18).setFill()
+    selection_color.setFill()
     NSBezierPath(roundedRect: bounds.insetBy(dx: 4, dy: 1), xRadius: 7, yRadius: 7).fill()
   }
 }

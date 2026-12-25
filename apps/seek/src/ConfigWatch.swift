@@ -58,7 +58,11 @@ extension Controller {
       let next = try SeekConfig.read(config_path)
       config_error = nil
       config = next
+      let drawer_changed = next.active_drawer_hotkey != old.active_drawer_hotkey
+      if drawer_changed { unregister_hotkey(.drawer) }  // the two may swap keys
       if next.hotkey != old.hotkey { register_hotkey(next.hotkey) }
+      if drawer_changed { register_hotkey(next.active_drawer_hotkey, for: .drawer) }
+      if next.drawer != old.drawer { drawer.update() }
       if next.index_excludes != old.index_excludes {
         stop_folder_scan()
         indexer.reindex()

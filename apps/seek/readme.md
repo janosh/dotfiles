@@ -1,6 +1,20 @@
 # Seek
 
-Run `zsh apps/seek/install.sh` on macOS to build the Swift app, register it at login and link `~/.local/bin/seek` to the same executable. Press ⌘Space to open the panel and ⌘/ for help. Run `seek --help` for authentication commands. The search and calculator CLI supports commands such as `seek --query "wiki banner"` and `seek --calc "5 ft in m"`.
+Run `zsh apps/seek/install.sh` on macOS to build the Swift app, register it at login and link `~/.local/bin/seek` to the same executable. Press ⌘Space to open the panel and ⌘/ for help. Run `seek --help` for the commands.
+
+`seek find '<query>'` prints the paths that the panel would list for the same query, best first and with a slash after folders. It takes the filters that ⌘/ lists, so quote the query: `seek find --limit 5 'report .pdf in:~/Documents mod:7d'`. `--json` adds dates, sizes and, for `?text` searches, the matching line. It asks the running app, whose index follows changes within a few seconds.
+
+## File drawer
+
+Start dragging files in any app, or out of Seek's results, and a drawer appears at the right edge of that screen. Drop files on it, go to where you need them and drag them out. What you drop together stays selected, so dragging one item takes all of them. To take only one, click it and drag it once the others are no longer highlighted. Dragging out works as from Finder: it moves within a drive and copies to another, and ⌥ copies. Items leave the drawer once another app accepts them.
+
+⌃⌥⌘D shows or hides the drawer at any time, even when it is empty. Hiding keeps its items.
+
+Click an item and press Space to preview it with Quick Look. The arrow keys go to the next one, and Space, Esc or a click in another app closes the preview. Esc again hides the drawer. Clicking an item or opening the drawer with its shortcut gives it the keyboard, dropping or dragging files doesn't.
+
+Double-click an item to open it. Right-click it to preview it, open it with another app, share, copy or reveal it. All but the preview take all selected items at once. The menu also brings back what last left the drawer and adds files from the clipboard.
+
+The drawer keeps paths, not copies, and forgets them when Seek quits. It closes by itself when empty. Items that were renamed, moved or ejected with their drive are gone from it the next time it opens. It only takes files that are already on disk, not images dragged from a web page or attachments that an app has yet to write.
 
 ## Settings
 
@@ -10,6 +24,8 @@ Open Seek and press ⌘, or edit `~/.config/seek/config.json` directly. **Show c
 | --- | --- |
 | `hotkey` | Record a shortcut in General to set the key code, modifier mask and label together. |
 | `editor` | Choose the application for ⌘E. The file stores its bundle identifier. |
+| `drawer` | Choose the screen edge for the file drawer or turn it off: `right` (if left out), `left` or `off`. |
+| `drawer_hotkey` | Record the shortcut that shows or hides the drawer, ⌃⌥⌘D if left out. |
 | `index_excludes` | Enter folders or patterns, one per line. Leaving Settings applies changes and queues a reindex. |
 | `ssh` | Add or edit a profile in SSH Targets and click Save Target. Remove only deletes the profile. |
 
@@ -19,7 +35,7 @@ Seek validates edits and writes the file atomically. If the file becomes invalid
 
 ## SSH access
 
-Run `seek ssh --help` to list the configured profiles and aliases. In the panel, omit `seek` and press Return. Use OpenSSH for the shell or remote command once Seek has prepared access.
+Run `seek ssh --help` to list the configured profiles and aliases. In the panel, omit `seek` and press Return. `ssh <alias>` there also opens a shell on the host in Rio. From the command line, use OpenSSH for the shell or remote command once Seek has prepared access.
 
 | Command | Behavior |
 | --- | --- |
@@ -67,7 +83,7 @@ Examples of both supported methods follow.
 **Unattended logins.** By default 1Password approves every new master or certificate. If the site permits it, `seek ssh allow <profile>` stores the password, encrypted with the vault key, so that agents can connect while you are away.
 
 - Anything running as you can then log in to that profile and, by changing your SSH configuration, obtain the password itself. `seek ssh forget <profile>` deletes the stored login but no copies, so change the password to revoke access fully.
-- The stored login only works for the exact profile you approved. Changing or removing the profile in Settings deletes it, as does a refusal by the server, which avoids a lockout. Run `allow` again afterwards. Before renaming or removing a profile in `config.json`, run `forget`.
+- The stored login only works for the exact profile you approved. Changing or removing the profile in Settings deletes it, as does a refusal by the server, which avoids a lockout and shows a macOS notification. Run `allow` again afterwards. Before renaming or removing a profile in `config.json`, run `forget`.
 - `seek ssh --help` marks these profiles `[unattended]` and `~/.config/seek/auth/unattended.log` records each login.
 - A new Seek build can ask for Keychain access, which blocks unattended logins until you choose Always Allow.
 

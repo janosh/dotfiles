@@ -97,9 +97,11 @@ func content_snippet(_ path: String, words: [Substring], width: Int = 120) -> St
 // prefix matches the scanned paths.
 let max_scan_bytes = 200_000_000  // of paths, ~2 million: a scan stops there, keeping what it read
 
-// It ships inside Seek.app; a bare binary (the tests') finds it beside itself.
+// Relative to the real executable: run through the ~/.local/bin link, Bundle.main is not Seek.app.
 func index_script(_ args: [String], exclude_lines: [String]) throws -> Process {
-  guard let script = Bundle.main.path(forResource: "index", ofType: "sh") else {
+  let contents = URL(fileURLWithPath: AuthProcess.executable).deletingLastPathComponent().deletingLastPathComponent()
+  let script = contents.path + "/Resources/index.sh"
+  guard FileManager.default.fileExists(atPath: script) else {
     throw SeekError(description: "index.sh missing, reinstall Seek")
   }
   let process = Process()

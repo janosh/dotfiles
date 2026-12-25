@@ -52,7 +52,7 @@ func run_cli(_ args: [String]) -> Never {
     }
     for idx in 0..<found.count {
       let snippet = args.contains("--snippets") ? "\t" + (content_snippet(found.path(idx), words: words) ?? "") : ""
-      print(found.path(idx) + (found.is_dir(idx) ? "/" : "") + snippet)
+      print(found.line(idx) + snippet)
     }
     exit(0)
   }

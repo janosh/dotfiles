@@ -2,13 +2,14 @@ import AppKit
 import Carbon.HIToolbox
 import Contacts
 import Quartz
+import UserNotifications
 
 let max_results = 100
 let preview_width: CGFloat = 420
 let quick_look_animation_seconds = 0.4
 
 extension Hotkey {
-  enum Action: UInt32 { case toggle = 1, fill }
+  enum Action: UInt32 { case toggle = 1, fill, drawer }
 
   func register(_ action: Action) -> EventHotKeyRef? {
     let identifier = EventHotKeyID(signature: 0x7365_656B, id: action.rawValue)  // "seek"
@@ -53,8 +54,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
   var snippets: [String: String] = [:]  // content hit -> its matching line ("" while loading or none)
   var counting: Set<String> = []  // folders whose item count is loading
   var type_icons: [String: NSImage] = [:]
-  private var registered: (key: Hotkey, ref: EventHotKeyRef)?
-  var hotkey_error: String?
+  private var registered: [Hotkey.Action: (key: Hotkey, ref: EventHotKeyRef)] = [:]
+  private var hotkey_errors: [Hotkey.Action: String] = [:]
+  var hotkey_error: String? { hotkey_errors.isEmpty ? nil : hotkey_errors.values.sorted().joined(separator: " ") }
   var config = SeekConfig()
   var config_path = SeekConfig.path
   var config_watch: ConfigWatch?
@@ -64,12 +66,15 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
   var answer: Answer?
   var auth_active = false
   lazy var brave_overlay = BraveOverlay(self)
+  lazy var drawer = Drawer(self)
   var contacts: [FoldedContact] = []
   var contact_photo: (id: String, image: NSImage?)?  // the latest matched contact's, nil without one
   var settings_topics: [SettingsTopic] = []
   var content_process: Process?  // running mdfind of a "?" query, main thread only
   var folder_scan: FolderScan?  // main thread only
   var notice: String?  // shown until the query changes
+  var find_port: CFMessagePort?  // answers `seek find` for as long as it is kept
+  var renaming: (from: URL, query: String)?  // while the search field takes a new name
   var anchor_row = 0  // Shift+arrow selection runs from anchor_row to cursor_row
   var cursor_row = 0
   // Whether the user picked the selection since the query last changed: Cmd+Backspace trashes only
@@ -112,7 +117,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
     install_hotkey_handler()
     watch_config()
     brave_overlay.start()
+    drawer.start()
     if !register_hotkey(config.hotkey) { open_settings() }
+    register_hotkey(config.active_drawer_hotkey, for: .drawer)
     load_usage_store()
     refresh_contacts()
     DispatchQueue.global(qos: .utility).async {
@@ -125,6 +132,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
     snippet_queue.maxConcurrentOperationCount = 2
     icon_cache.countLimit = 300  // ~10 KB each
     indexer.start()
+    serve_find()
+    // macOS asks once. Seek only notifies about stored logins.
+    if !config.ssh.isEmpty { UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) { _, _ in } }
   }
 
   func build_panel() {
@@ -140,18 +150,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
     panel.delegate = self
 
     let background = NSVisualEffectView()
-    background.material = .popover
-    background.state = .active
-    // A mask image, not a clipped layer: the material and the window shadow then follow the rounded
-    // shape, where a layer corner radius left the square's corners lighter. The cap insets keep the
-    // corners as the image stretches.
-    let radius: CGFloat = 14
-    let mask = NSImage(size: NSSize(width: 2 * radius + 1, height: 2 * radius + 1), flipped: false) { rect in
-      NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
-      return true
-    }
-    mask.capInsets = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: radius)
-    background.maskImage = mask
+    background.round_corners()
     panel.contentView = background
 
     let font = NSFont.systemFont(ofSize: 22)
@@ -280,7 +279,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
           let action = Hotkey.Action(rawValue: hotkey.id)
         else { return OSStatus(eventNotHandledErr) }
         DispatchQueue.main.async {
-          if action == .fill { controller.brave_overlay.choose() } else { controller.toggle() }
+          switch action {
+          case .toggle: controller.toggle()
+          case .fill: controller.brave_overlay.choose()
+          case .drawer: controller.drawer.toggle()
+          }
         }
         return noErr
       }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), nil)
@@ -288,27 +291,33 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
 
   // Keep the working shortcut if another app owns a newly edited one.
   @discardableResult
-  func register_hotkey(_ hotkey: Hotkey) -> Bool {
-    hotkey_error = nil
-    if registered?.key.code == hotkey.code && registered?.key.modifiers == hotkey.modifiers { return true }
-    guard let replacement = hotkey.register(.toggle) else {
-      hotkey_error = "Another app uses \(hotkey.label). Record another shortcut."
+  func register_hotkey(_ hotkey: Hotkey?, for action: Hotkey.Action = .toggle) -> Bool {
+    hotkey_errors[action] = nil
+    guard let hotkey else {
+      unregister_hotkey(action)
+      return true
+    }
+    let current = registered[action]?.key
+    if current?.code == hotkey.code && current?.modifiers == hotkey.modifiers { return true }
+    guard let replacement = hotkey.register(action) else {
+      hotkey_errors[action] = "\(hotkey.label) is already in use. Record another shortcut."
       return false
     }
-    unregister_hotkey()
-    registered = (hotkey, replacement)
+    unregister_hotkey(action)
+    registered[action] = (hotkey, replacement)
     return true
   }
 
-  func unregister_hotkey() {
-    if let registered { UnregisterEventHotKey(registered.ref) }
-    registered = nil
+  func unregister_hotkey(_ action: Hotkey.Action) {
+    if let old = registered.removeValue(forKey: action) { UnregisterEventHotKey(old.ref) }
   }
 
   // Menu items act only while the panel or Quick Look is in front, never on hidden results from Settings,
   // where Cmd+C still copies.
   var panel_in_front: Bool { panel.isKeyWindow || quick_look_visible }
-  @objc func validateMenuItem(_ item: NSMenuItem) -> Bool { panel_in_front || item.action == #selector(copy_selected) }
+  @objc func validateMenuItem(_ item: NSMenuItem) -> Bool {
+    panel_in_front && renaming == nil || item.action == #selector(copy_selected)
+  }
 
   // Without a working hotkey, opening Seek.app again is the only way in.
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
@@ -361,6 +370,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
 
   func hide() {
     set_help(false)
+    _ = stop_renaming()
     _ = generation.next()
     stop_content_search()
     notice = nil
@@ -426,6 +436,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
   }
 
   func update_status() {
+    if let renaming {
+      status.stringValue = "New name for \(renaming.from.lastPathComponent)  ·  ↩ rename  ·  esc cancel"
+      return
+    }
     var parts = [notice].compactMap { $0 }
     if !showing_recents {
       parts.append(match_count == 1 ? "1 match" : "\(match_count.formatted()) matches")
@@ -449,6 +463,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
   // === Searching ===
 
   func controlTextDidChange(_ notification: Notification) {
+    if renaming != nil { return }
     set_help(false)
     navigated = false
     recall_pos = nil
@@ -456,6 +471,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
   }
 
   func run_search() {
+    if renaming != nil { return }  // the field holds no query
     stop_content_search()
     let query = field.stringValue
     if query != results_query { notice = nil }

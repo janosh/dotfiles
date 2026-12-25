@@ -5,7 +5,14 @@ struct Hotkey: Codable, Equatable {
   let code: UInt32
   let modifiers: UInt32  // Carbon masks
   let label: String  // Naming a key code needs the layout it was typed on.
+
+  var valid: Bool {
+    code <= 127 && !label.isEmpty && modifiers & UInt32(cmdKey | controlKey | optionKey) != 0
+      && modifiers & ~UInt32(cmdKey | controlKey | optionKey | shiftKey) == 0
+  }
 }
+
+enum DrawerSide: String, Codable, CaseIterable { case right, left, off }
 
 struct SeekConfig: Codable, Equatable {
   static let path = AuthProcess.home + "/.config/seek/config.json"
@@ -13,6 +20,15 @@ struct SeekConfig: Codable, Equatable {
   var editor = "dev.zed.Zed"
   var index_excludes: [String] = []
   var ssh: [SSHProfile] = []
+  var drawer: DrawerSide?  // right if left out
+  var drawer_hotkey: Hotkey?  // ⌃⌥⌘D if left out
+
+  // Nil while the drawer is off, so that other apps get the keys.
+  var active_drawer_hotkey: Hotkey? {
+    if drawer == .off { return nil }
+    return drawer_hotkey
+      ?? Hotkey(code: UInt32(kVK_ANSI_D), modifiers: UInt32(controlKey | optionKey | cmdKey), label: "⌃⌥⌘D")
+  }
 
   static func read(_ path: String = path) throws -> Self {
     try decode(private_file(path))
@@ -29,11 +45,9 @@ struct SeekConfig: Codable, Equatable {
     else {
       throw AuthError("Unknown or null field in config.json")
     }
-    let modifiers = result.hotkey.modifiers
-    guard result.hotkey.code <= 127, !result.hotkey.label.isEmpty,
-      modifiers & UInt32(cmdKey | controlKey | optionKey) != 0,
-      modifiers & ~UInt32(cmdKey | controlKey | optionKey | shiftKey) == 0
-    else { throw AuthError("Invalid shortcut in config.json") }
+    guard result.hotkey.valid, result.drawer_hotkey?.valid != false else {
+      throw AuthError("Invalid shortcut in config.json")
+    }
     guard !result.editor.isEmpty, result.editor.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
       result.index_excludes.allSatisfy({
         !$0.isEmpty && $0 == $0.trimmingCharacters(in: .whitespaces) && !$0.contains(where: \.isNewline)

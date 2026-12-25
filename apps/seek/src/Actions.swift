@@ -8,6 +8,15 @@ extension Controller {
       set_help(false)  // arrows, Enter and Esc first close help rather than act on hidden results
       return true
     }
+    if renaming != nil {
+      switch selector {
+      case #selector(NSResponder.insertNewline): end_renaming(field.stringValue)
+      case #selector(NSResponder.cancelOperation): end_renaming(nil)
+      case #selector(NSResponder.insertTab), #selector(NSResponder.insertBacktab): break  // would leave the field
+      default: return false  // edits the name
+      }
+      return true
+    }
     let actions: [Selector: () -> Void] = [
       #selector(NSResponder.moveDown): { self.move_selection(1) },
       #selector(NSResponder.moveUp): { if !self.recall_query() { self.move_selection(-1) } },
@@ -48,6 +57,7 @@ extension Controller {
   // A click opens the result, as Enter does. Cmd- and Shift-clicks only change the selection (to
   // open, copy or trash several), and a drag out of the table sends no click.
   @objc func row_clicked() {
+    if renaming != nil { return end_renaming(nil) }
     navigated = true
     let extending = NSApp.currentEvent?.modifierFlags.intersection([.command, .shift]).isEmpty == false
     if table.clickedRow >= 0 && !extending { open_selected() }
@@ -115,12 +125,12 @@ extension Controller {
 
   // Records the selected paths as opened, hides Seek and returns them as URLs.
   func take_selected() -> [URL] {
-    let paths = selected_paths
-    if paths.isEmpty { return [] }
+    let urls = selected_urls
+    if urls.isEmpty { return [] }
     remember_query(field.stringValue)
-    paths.forEach(record_open)
+    selected_paths.forEach(record_open)
     hide()
-    return paths.map { URL(fileURLWithPath: $0) }
+    return urls
   }
 
   @objc func open_selected() {
@@ -128,11 +138,12 @@ extension Controller {
     take_selected().forEach { NSWorkspace.shared.open($0) }
   }
 
+  @objc func reveal_selected() { reveal(take_selected()) }
+
   // Opens the containing folder in Finder with the item selected. Seek is never the active app
   // (its panel doesn't activate it), and macOS won't let an inactive app bring Finder forward via
   // activateFileViewerSelecting alone. Opening the folder through LaunchServices does, like Enter.
-  @objc func reveal_selected() {
-    let urls = take_selected()
+  func reveal(_ urls: [URL]) {
     guard let first = urls.first else { return }
     NSWorkspace.shared.open(first.deletingLastPathComponent(), configuration: NSWorkspace.OpenConfiguration()) { _, _ in
       DispatchQueue.main.async { NSWorkspace.shared.activateFileViewerSelecting(urls) }
@@ -154,6 +165,8 @@ extension Controller {
 
   func add_action_items(_ menu: NSMenu) {
     menu.addItem(withTitle: "Open in Editor", action: #selector(open_in_editor), keyEquivalent: "e")
+    menu.addItem(withTitle: "Open With…", action: #selector(open_with), keyEquivalent: "o")
+    menu.addItem(withTitle: "Rename", action: #selector(rename_selected), keyEquivalent: "r")
     menu.addItem(withTitle: "Copy File", action: #selector(copy_file), keyEquivalent: "C")
     for number in 1...9 {
       let item = menu.addItem(
@@ -169,20 +182,104 @@ extension Controller {
       status.stringValue = "\(config.editor) is not installed, pick an editor in Settings (⌘,)"
       return
     }
-    let urls = take_selected()
+    open(take_selected(), with: editor)
+  }
+
+  func open(_ urls: [URL], with app: URL) {
     if urls.isEmpty { return }
-    NSWorkspace.shared.open(urls, withApplicationAt: editor, configuration: NSWorkspace.OpenConfiguration()) {
+    NSWorkspace.shared.open(urls, withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration()) {
       _, error in
       if let error { DispatchQueue.main.async { NSAlert(error: error).runModal() } }
     }
   }
 
-  // Puts the file itself on the pasteboard, so it pastes as a file into Finder, Mail or Slack.
-  @objc func copy_file() {
+  @objc func open_with() {
+    let menu = app_menu(selected_urls) { self.open(self.take_selected(), with: $0) }
+    if menu.items.isEmpty { return NSSound.beep() }
+    menu.popUp(positioning: nil, at: NSPoint(x: 40, y: table.rect(ofRow: cursor_row).maxY), in: table)
+  }
+
+  // The apps that open all of `files`, the first file's default on top.
+  func app_menu(_ files: [URL], pick: @escaping (URL) -> Void) -> NSMenu {
+    let menu = NSMenu(), workspace = NSWorkspace.shared
+    guard let first = files.first else { return menu }
+    let apps = files.dropFirst().reduce(Set(workspace.urlsForApplications(toOpen: first))) {
+      $0.intersection(workspace.urlsForApplications(toOpen: $1))
+    }
+    let name = { (app: URL) in app.deletingPathExtension().lastPathComponent }
+    let preferred = workspace.urlForApplication(toOpen: first)
+    let sorted = apps.sorted { name($0).localizedStandardCompare(name($1)) == .orderedAscending }
+    for app in sorted.filter({ $0 == preferred }) + sorted.filter({ $0 != preferred }) {
+      let item = ActionItem(name(app)) { pick(app) }
+      menu.addItem(item)
+      item.image = workspace.icon(forFile: app.path)
+      item.image?.size = NSSize(width: 16, height: 16)
+    }
+    return menu
+  }
+
+  // === Rename ===
+
+  // The search field takes the new name, so that Seek need not become the active app for a dialog.
+  @objc func rename_selected() {
     let paths = selected_paths
-    if paths.isEmpty { return }
-    let shown = paths.count == 1 ? "file \((paths[0] as NSString).lastPathComponent)" : "\(paths.count) files"
-    copy_to_pasteboard(paths.map { URL(fileURLWithPath: $0) as NSURL }, shown: shown)
+    guard paths.count == 1 else { return NSSound.beep() }
+    let from = URL(fileURLWithPath: paths[0]), name = from.lastPathComponent
+    renaming = (from, field.stringValue)
+    field.stringValue = name
+    let stem = from.hasDirectoryPath ? name : (name as NSString).deletingPathExtension
+    field.currentEditor()?.selectedRange = NSRange(location: 0, length: stem.utf16.count)
+    update_status()
+  }
+
+  // Brings the query back. Returns what was being renamed.
+  func stop_renaming() -> URL? {
+    guard let (from, query) = renaming else { return nil }
+    renaming = nil
+    field.stringValue = query
+    field.currentEditor()?.selectedRange = NSRange(location: query.utf16.count, length: 0)
+    return from
+  }
+
+  func end_renaming(_ name: String?) {
+    guard let from = stop_renaming() else { return }
+    if let name, name.contains("/") {
+      notice = "A name cannot contain /"
+    } else if let name, !name.isEmpty, name != from.lastPathComponent {
+      rename(from, to: from.deletingLastPathComponent().appendingPathComponent(name))
+    }
+    refresh()
+  }
+
+  func refresh() {
+    run_search()
+    update_status()
+  }
+
+  // Never replaces a file. Cmd+Z runs it the other way round.
+  func rename(_ from: URL, to: URL) {
+    do { try FileManager.default.moveItem(at: from, to: to) } catch {
+      notice = "Cannot rename \(from.lastPathComponent): \(error.localizedDescription)"
+      return
+    }
+    notice = "Renamed \(from.lastPathComponent) to \(to.lastPathComponent)"
+    panel.undoManager?.registerUndo(withTarget: self) {
+      $0.rename(to, to: from)
+      $0.refresh()
+    }
+    var updated = usage
+    updated[to.path] = updated.removeValue(forKey: from.path)  // it keeps its rank
+    store_usage(updated)
+    indexer.follow(LiveChanges(paths: [from.path], rescans: [to.path]))
+    indexer.patch()  // now, not once macOS reports it
+  }
+
+  // Puts the file itself on the pasteboard, so it pastes as a file into Finder, Mail or Slack.
+  @objc func copy_file() { copy_files(selected_urls) }
+  func copy_files(_ files: [URL]) {
+    if files.isEmpty { return }
+    let shown = files.count == 1 ? "file \(files[0].lastPathComponent)" : "\(files.count) files"
+    copy_to_pasteboard(files.map { $0 as NSURL }, shown: shown)
   }
 
   // Trashes once the user picked the selection, else deletes the query up to the cursor, as in any text

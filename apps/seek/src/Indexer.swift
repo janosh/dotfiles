@@ -263,6 +263,7 @@ final class Indexer {
   // Patches off the main thread. A reindex or load in flight could predate the changes, so the
   // patch waits for it, and is redone on the newer index if one arrives meanwhile.
   func patch() {
+    patch_timer?.cancel()  // a rename doesn't wait for it
     patch_timer = nil
     guard let base = index, scan == nil, !patching else { return arm_patch() }
     let changes = pending

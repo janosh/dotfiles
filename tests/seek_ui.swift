@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import Quartz
 
 // Swift's own prints nothing in optimised builds.
 private func precondition(_ passed: Bool, line: UInt = #line) {
@@ -65,13 +66,9 @@ func run_ui_check(_ controller: Controller) -> Never {
   }
   controller.build_menu()
   for flags: NSEvent.ModifierFlags in [.command, [.command, .shift]] {
-    if let delete = NSEvent.keyEvent(
-      with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
-      characters: "\u{8}", charactersIgnoringModifiers: "\u{8}", isARepeat: false, keyCode: UInt16(kVK_Delete))
-    {
-      print(
-        "menu takes it:", NSApp.mainMenu?.performKeyEquivalent(with: delete) == true, "clears:", clears_recents(delete))
-    }
+    let delete = key_event("\u{8}", kVK_Delete, flags)
+    print(
+      "menu takes it:", NSApp.mainMenu?.performKeyEquivalent(with: delete) == true, "clears:", clears_recents(delete))
   }
   print(
     "panel actions while hidden:",
@@ -80,6 +77,7 @@ func run_ui_check(_ controller: Controller) -> Never {
   controller.indexer.use(index)
   print("deferred hidden search:", controller.results_index == nil && controller.generation.current() == generation)
   check_editing(controller)
+  check_drawer(controller)
   check_known_dates()
   let indexer = controller.indexer
   // as if a scan ran, so that new excludes only queue one
@@ -208,14 +206,9 @@ func run_ui_check(_ controller: Controller) -> Never {
   window.window.contentView?.layoutSubtreeIfNeeded()
   let general = window.tabs.tabViewItems[0].view!
   precondition(general.bounds.contains(window.preview_codes.convert(window.preview_codes.bounds, to: general)))
-  window.record_shortcut()
+  window.record_shortcut(window.shortcut)
   for flags: NSEvent.ModifierFlags in [[], [.control, .shift]] {
-    if let event = NSEvent.keyEvent(
-      with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
-      characters: "k", charactersIgnoringModifiers: "k", isARepeat: false, keyCode: UInt16(kVK_ANSI_K))
-    {
-      window.record(event)
-    }
+    window.record(key_event("k", kVK_ANSI_K, flags))
     print(
       window.message.stringValue, window.shortcut.title, controller.config.hotkey.label,
       controller.config.hotkey.modifiers)
@@ -261,7 +254,7 @@ func run_ui_check(_ controller: Controller) -> Never {
   precondition(pane.view.bounds.contains(pane.save.convert(pane.save.bounds, to: pane.view)))
   controller.folder_scan = FolderScan(root: "/old")
   for (query, title) in [
-    ("ssh", "Check SSH access"), ("ssh gpu", "Ensure SSH access to gpu"),
+    ("ssh", "Check SSH access"), ("ssh gpu", "Connect to gpu"), ("ssh office", "Ensure SSH access to office"),
     ("ssh verify office", "Verify office with 1Password"),
     ("otp fill 3 login.example.org", "Fill token 3 on login.example.org"),
   ] {
@@ -269,6 +262,7 @@ func run_ui_check(_ controller: Controller) -> Never {
     controller.run_search()
     wait_for_change { controller.results_query == query }
     precondition(controller.answer_selected && controller.answer?.title == title)
+    precondition(controller.answer?.auth?.shell_host == (query == "ssh gpu" ? "gpu" : nil))
     controller.remember_query(query)
   }
   controller.show_results([Hit(idx: 0, score: 0, length: 8)], in: index, query: "ssh", match_count: 1)
@@ -296,7 +290,7 @@ func run_ui_check(_ controller: Controller) -> Never {
   try! controller.save_config { $0.hotkey = original_hotkey }
   disk.hotkey = original_hotkey
   precondition(controller.config == disk && controller.hotkey_error == nil)
-  other.unregister_hotkey()
+  other.unregister_hotkey(.toggle)
   precondition(window.excludes.string == "~/Offline" && window.editor.title.contains("test.Editor"))
   pane.name.stringValue = "draft"
   pane.change_method()
@@ -354,7 +348,8 @@ private func check_editing(_ controller: Controller) {
   let names = ["one.txt", "two.txt", "six.txt"], undo = controller.panel.undoManager!
   let paths = names.map { NSHomeDirectory() + "/" + $0 }
   for path in paths { precondition(FileManager.default.createFile(atPath: path, contents: nil)) }
-  let index = PathIndex(bytes: Array((paths.joined(separator: "\n") + "\n").utf8)), original = controller.indexer.index!
+  let lines = Array((paths.joined(separator: "\n") + "\n").utf8), original = controller.indexer.index!
+  var index = PathIndex(bytes: lines)
   controller.indexer.use(index)
   func shows(_ expected: String...) -> Bool {
     (0..<controller.n_rows).compactMap(controller.results_path).map { ($0 as NSString).lastPathComponent } == expected
@@ -390,6 +385,10 @@ private func check_editing(_ controller: Controller) {
   precondition(controller.usage.count == 2 && controller.query_history.count == 2)
   controller.usage_error = nil
 
+  check_find(controller, paths)
+  check_rename(controller, paths)
+  index = PathIndex(bytes: lines)  // the patches changed the old one
+  controller.indexer.use(index)
   controller.set_query(".txt -six")
   wait_for_change { controller.results_query == ".txt -six" && controller.n_rows == 2 }
   // nothing picked yet, so it only edits the query
@@ -419,6 +418,87 @@ private func check_editing(_ controller: Controller) {
   wait_for_change { controller.results_index === original }
   let generation = controller.generation.current()
   precondition(controller.press("cancelOperation:") && controller.generation.current() != generation)  // hidden
+}
+
+// `seek find` in a process of its own, as agents run it.
+private func check_find(_ controller: Controller, _ paths: [String]) {
+  let link = URL(fileURLWithPath: NSHomeDirectory() + "/seek")  // as install.sh links it
+  try! FileManager.default.createSymbolicLink(at: link, withDestinationURL: Bundle.main.executableURL!)
+  func find(_ arguments: String...) -> [String] {
+    let child = Process(), output = Pipe()
+    child.executableURL = link
+    child.arguments = ["find"] + arguments
+    child.standardOutput = output
+    try! child.run()
+    wait_for_change { !child.isRunning }
+    precondition(child.terminationStatus == 0)
+    return String(decoding: output.fileHandleForReading.availableData, as: UTF8.self).split(separator: "\n").map(
+      String.init)
+  }
+  controller.serve_find()
+  let index = controller.indexer.index
+  // opened last, so it ranks first, as in the panel
+  precondition(find(".txt", "-six") == Array(paths[..<2]) && find("--limit", "1", ".txt") == [paths[0]])
+  precondition(find("nothing-has-this-name").isEmpty)
+  let json = try! JSONSerialization.jsonObject(with: Data(find("--json", "\"six.txt\"")[0].utf8)) as! [[String: Any]]
+  precondition(json.count == 1 && json[0]["path"] as? String == paths[2] && json[0]["size"] as? Int == 0)
+  precondition(json[0]["is_dir"] as? Bool == false && json[0]["modified"] is String && json[0]["line"] == nil)
+  // the index leaves this folder out
+  let folder = NSHomeDirectory() + "/node_modules"
+  try! FileManager.default.createDirectory(atPath: folder + "/inner", withIntermediateDirectories: true)
+  precondition(find("in:\(folder)") == [folder + "/inner/"] && controller.indexer.index === index)
+  try! FileManager.default.removeItem(atPath: folder)
+}
+
+private func check_rename(_ controller: Controller, _ paths: [String]) {
+  let files = FileManager.default, undo = controller.panel.undoManager!, renamed = NSHomeDirectory() + "/ONE.md"
+  let indexer = controller.indexer
+  func wait_for_index(_ indexed: String) {
+    wait_for_change { indexer.pending.is_empty && !indexer.patching && indexer.patch_timer == nil }
+    precondition(indexer.index!.find(indexed) != nil && indexer.index!.n_live == 3)
+  }
+  func rename(to name: String, _ key: String = "insertNewline:") {
+    wait_for_index(paths[0])
+    controller.set_query("one")
+    wait_for_change { controller.results_query == "one" && controller.n_rows == 1 }
+    controller.rename_selected()
+    precondition(controller.status.stringValue.hasPrefix("New name for ") && !controller.press("moveLeft:"))
+    controller.field.stringValue = name
+    controller.run_search()  // as a change to the index does
+    precondition(controller.field.stringValue == name && controller.press(key))
+    precondition(controller.field.stringValue == "one" && controller.renaming == nil)
+  }
+  rename(to: "two.txt", "cancelOperation:")
+  rename(to: "")
+  rename(to: "one.txt")
+  precondition(paths.allSatisfy(files.fileExists) && !controller.status.stringValue.contains("ename"))
+  rename(to: "a/b")
+  precondition(controller.status.stringValue.hasPrefix("A name cannot contain /"))
+  try! Data("kept".utf8).write(to: URL(fileURLWithPath: paths[2]))
+  rename(to: "six.txt")
+  precondition(controller.status.stringValue.hasPrefix("Cannot rename one.txt"))
+  precondition(files.contents(atPath: paths[2]) == Data("kept".utf8) && files.fileExists(atPath: paths[0]))
+  let opened = controller.usage[paths[0]]!.count
+  rename(to: "ONE.md")
+  precondition(controller.status.stringValue.hasPrefix("Renamed one.txt to ONE.md"))
+  precondition(on_disk(renamed) == .file && on_disk(paths[0]) == nil)
+  precondition(controller.usage[renamed]?.count == opened && controller.usage[paths[0]] == nil)
+  wait_for_index(renamed)
+  undo.undo()
+  precondition(on_disk(paths[0]) == .file && controller.usage[paths[0]]?.count == opened)
+  rename(to: "ONE.txt")  // only the case changes
+  precondition(on_disk(NSHomeDirectory() + "/ONE.txt") == .file)
+  undo.undo()
+  precondition(on_disk(paths[0]) == .file)
+  wait_for_index(paths[0])
+
+  var picked: URL?
+  func app_menu(_ files: [URL]) -> NSMenu { controller.app_menu(files) { picked = $0 } }
+  let text = URL(fileURLWithPath: paths[0]), menu = app_menu([text])
+  menu.performActionForItem(at: 0)
+  precondition(picked == NSWorkspace.shared.urlForApplication(toOpen: text))
+  let both = app_menu([text, URL(fileURLWithPath: NSHomeDirectory())])
+  precondition(both.items.count < menu.items.count && app_menu([]).items.isEmpty)
 }
 
 // `paths` are the two rows. They go to a stand-in, never the real Trash.
@@ -456,6 +536,285 @@ private func check_trash(_ controller: Controller, _ paths: [String]) {
   wait_for_change { controller.n_rows == 2 }  // the search ranks by the files' dates
   rename(paths[0], paths[1])
   trash_both(rows: 2, there: [false, true, false, false], "Cannot trash one.txt")  // stops at the first failure
+}
+
+private func key_event(_ keys: String, _ code: Int, _ flags: NSEvent.ModifierFlags) -> NSEvent {
+  NSEvent.keyEvent(
+    with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
+    characters: keys, charactersIgnoringModifiers: keys, isARepeat: false, keyCode: UInt16(code))!
+}
+
+// What AppKit hands to a drag's source and destination.
+private final class FakeSession: NSDraggingSession {
+  let board: NSPasteboard
+  init(_ board: NSPasteboard) { self.board = board }
+  override var draggingPasteboard: NSPasteboard { board }
+}
+
+private final class FakeDrag: NSObject, NSDraggingInfo {
+  var draggingSourceOperationMask: NSDragOperation
+  let draggingPasteboard: NSPasteboard
+  init(_ mask: NSDragOperation, _ board: NSPasteboard) {
+    (draggingSourceOperationMask, draggingPasteboard) = (mask, board)
+  }
+  let draggingDestinationWindow: NSWindow? = nil
+  let draggingLocation = NSPoint.zero, draggedImageLocation = NSPoint.zero
+  let draggedImage: NSImage? = nil, draggingSource: Any? = nil
+  let draggingSequenceNumber = 0, springLoadingHighlight = NSSpringLoadingHighlight.none
+  var draggingFormation = NSDraggingFormation.default, animatesToDestination = false, numberOfValidItemsForDrop = 0
+  func slideDraggedImage(to screenPoint: NSPoint) {}
+  func resetSpringLoading() {}
+  func enumerateDraggingItems(
+    options: NSDraggingItemEnumerationOptions, for view: NSView?, classes: [AnyClass],
+    searchOptions: [NSPasteboard.ReadingOptionKey: Any],
+    using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void
+  ) {}
+}
+
+// On pasteboards of its own, as the real one belongs to whatever the user drags.
+private func check_drawer(_ controller: Controller) {
+  let drawer = controller.drawer, board = NSPasteboard.withUniqueName(), dropped = NSPasteboard.withUniqueName()
+  let folder = NSHomeDirectory() + "/drawer"
+  let files = ["one.txt", "two.txt", "three.txt"].map { "\(folder)/\($0)" }
+  try! FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+  for file in files { precondition(FileManager.default.createFile(atPath: file, contents: nil)) }
+  func put(_ urls: [URL], on target: NSPasteboard) {
+    target.clearContents()
+    precondition(target.writeObjects(urls.map { $0 as NSURL }))
+  }
+  func drop(_ paths: [String]) -> Bool {
+    put(paths.map(URL.init(fileURLWithPath:)), on: dropped)
+    return drawer.performDragOperation(FakeDrag(.copy, dropped))
+  }
+  (drawer.panel.alphaValue, drawer.preview.alphaValue) = (0, 0)
+  drawer.drag_board = board
+
+  // only a drag that begins after the mouse went down and carries files opens it
+  put([URL(fileURLWithPath: files[0])], on: board)
+  drawer.mouse_event(.leftMouseDown)
+  drawer.mouse_event(.leftMouseDragged)
+  precondition(!drawer.panel.isVisible)
+  put([URL(string: "https://example.org")!], on: board)
+  drawer.mouse_event(.leftMouseDragged)
+  precondition(!drawer.panel.isVisible)
+  drawer.mouse_event(.leftMouseDown)
+  board.clearContents()  // apps clear it first, and an event can come before the files
+  drawer.mouse_event(.leftMouseDragged)
+  precondition(!drawer.panel.isVisible && board.writeObjects([URL(fileURLWithPath: files[0]) as NSURL]))
+  drawer.mouse_event(.leftMouseDragged)
+  precondition(drawer.panel.isVisible && drawer.label.isHidden)
+  wait_for_change { !drawer.panel.isVisible }  // nothing was dropped
+
+  drawer.drag_began()
+  precondition(drop([files[0]]) && drop([files[1], files[2]]) && drawer.paths == files)
+  precondition(drawer.table.selectedRowIndexes == [1, 2] && drawer.label.stringValue == "3 items")
+  precondition(drop([files[0]]) && drawer.paths == [files[1], files[2], files[0]])  // no duplicates
+  put([URL(string: "https://example.org")!], on: dropped)
+  precondition(dropped.file_paths.isEmpty)
+  let cell = drawer.table.view(atColumn: 0, row: 0, makeIfNecessary: true) as! ResultCell
+  precondition(cell.title.stringValue == "two.txt" && cell.subtitle.stringValue == "~/drawer")
+  RunLoop.main.run(until: Date(timeIntervalSinceNow: 1.2))
+  precondition(drawer.panel.isVisible && drawer.table.selectedRowIndexes == [2])  // stays while it holds files
+  // the drawer itself takes a drop, wherever it lands, and follows modifier keys that change what is offered
+  precondition(drawer.registeredDraggedTypes == [.fileURL])
+  let drag = FakeDrag([.copy, .move, .generic], dropped)
+  precondition(drawer.draggingEntered(drag) == .copy)
+  drag.draggingSourceOperationMask = .generic
+  precondition(drawer.draggingUpdated(drag) == .generic && drawer.draggingEntered(FakeDrag(.move, dropped)) == [])
+  // files leave it as from Finder; results are copied, and only linked within Seek, which its search field refuses
+  let session = Unmanaged.passRetained(FakeSession(dropped)).takeUnretainedValue()  // AppKit logs an error if it goes
+  func offered(_ table: NSTableView, _ context: NSDraggingContext) -> NSDragOperation {
+    table.draggingSession(session, sourceOperationMaskFor: context)
+  }
+  precondition(offered(drawer.table, .outsideApplication).isSuperset(of: [.copy, .move]))
+  precondition(offered(drawer.table, .withinApplication) == [])
+  precondition(offered(controller.table, .outsideApplication) == .copy)
+  precondition(drawer.draggingEntered(FakeDrag(offered(controller.table, .withinApplication), dropped)) == .link)
+  var views = drawer.panel.contentView!.subviews
+  while let view = views.popLast() {
+    precondition(view.registeredDraggedTypes.isEmpty)
+    views += view.subviews
+  }
+  NSAppearance(named: .darkAqua)!.performAsCurrentDrawingAppearance {
+    let color = selection_color.usingColorSpace(.deviceRGB)!
+    precondition(color.alphaComponent > 0.5 && color.brightnessComponent < 0.6)  // dark enough for light text
+  }
+  cell.remove.performClick(nil)
+  precondition(drawer.paths == [files[2], files[0]] && drawer.table.selectedRowIndexes == [1])  // still one.txt
+  unlink(files[2])
+  drawer.drag_began()
+  precondition(drawer.paths == [files[0]])
+  put([URL(fileURLWithPath: files[0])], on: dropped)
+  drawer.tableView(drawer.table, draggingSession: session, endedAt: .zero, operation: [])  // refused
+  precondition(drawer.paths == [files[0]])
+  drawer.tableView(drawer.table, draggingSession: session, endedAt: .zero, operation: .move)
+  precondition(drawer.paths.isEmpty && !drawer.panel.isVisible)
+
+  // a result dragged out of the panel hides it and opens the drawer
+  controller.panel.orderFrontRegardless()
+  controller.table.draggingSession(
+    session, movedTo: NSPoint(x: controller.panel.frame.midX, y: controller.panel.frame.midY))
+  precondition(controller.panel.isVisible && !drawer.panel.isVisible)
+  controller.table.draggingSession(session, movedTo: NSPoint(x: controller.panel.frame.minX - 50, y: 0))
+  precondition(!controller.panel.isVisible && drawer.panel.isVisible)
+  drawer.clear()
+
+  check_drawer_menu(drawer, controller.panel, folder, dropped)
+
+  let settings = controller.settings_window
+  settings.refresh()
+  precondition(settings.drawer.indexOfSelectedItem == 0)
+  func record(_ button: NSButton, _ keys: String, _ code: Int) {
+    settings.record_shortcut(button)
+    settings.record(key_event(keys, code, [.control, .option, .shift]))
+  }
+  precondition(settings.drawer_shortcut.title == "⌃⌥⌘D")
+  let main_hotkey = controller.config.hotkey
+  record(settings.drawer_shortcut, "u", kVK_ANSI_U)
+  precondition(settings.drawer_shortcut.title == "⌃⌥⇧U" && controller.config.drawer_hotkey?.label == "⌃⌥⇧U")
+  record(settings.shortcut, "u", kVK_ANSI_U)  // taken by the drawer
+  precondition(controller.config.hotkey == main_hotkey && settings.shortcut.title == main_hotkey.label)
+  settings.drawer.selectItem(at: 2)
+  settings.choose_drawer()
+  precondition(try! SeekConfig.read(controller.config_path).drawer == .off && settings.message.stringValue.isEmpty)
+  put([URL(fileURLWithPath: files[0])], on: board)
+  drawer.mouse_event(.leftMouseDragged)
+  precondition(!drawer.panel.isVisible)
+  precondition(settings.drawer_shortcut.isHidden)
+  record(settings.shortcut, "u", kVK_ANSI_U)  // free now that the drawer is off
+  precondition(controller.config.hotkey.label == "⌃⌥⇧U")
+  let one = controller.config.hotkey, two = Hotkey(code: UInt32(kVK_ANSI_I), modifiers: one.modifiers, label: "⌃⌥⇧I")
+  for (main, side) in [(one, two), (two, one)] {  // swapping them works too
+    try! controller.save_config { ($0.hotkey, $0.drawer_hotkey, $0.drawer) = (main, side, nil) }
+    precondition(controller.hotkey_error == nil)
+  }
+  try! controller.save_config { ($0.hotkey, $0.drawer_hotkey) = (main_hotkey, nil) }
+  precondition(settings.drawer.indexOfSelectedItem == 0)
+
+  let visible = NSRect(x: -1000, y: 30, width: 1000, height: 900)
+  func frame(_ rows: Int, _ side: DrawerSide, _ x_pos: CGFloat, _ y_pos: CGFloat) -> NSRect {
+    Drawer.frame(rows: rows, side: side, visible: visible, mouse: NSPoint(x: x_pos, y: y_pos))
+  }
+  func preview(_ side: DrawerSide, _ row_y: CGFloat) -> NSRect {
+    let row = NSRect(x: side == .left ? -992 : -178, y: row_y, width: 170, height: 40)
+    return Drawer.preview_frame(NSSize(width: 600, height: 300), side: side, visible: visible, row: row)
+  }
+  precondition(preview(.right, 480) == NSRect(x: -802, y: 342, width: 616, height: 316))
+  precondition(preview(.left, 480) == NSRect(x: -814, y: 342, width: 616, height: 316))
+  precondition(preview(.right, 40).minY == 30 && preview(.right, 880).maxY == 930)  // not past the screen's edge
+  precondition(frame(0, .right, -900, 480) == NSRect(x: -178, y: 419, width: 170, height: 122))
+  precondition(frame(20, .left, -100, 480) == NSRect(x: -992, y: 299, width: 170, height: 362))
+  for y_pos: CGFloat in [300, 420, 480, 481, 540, 660] {
+    let moved = frame(20, .right, -100, y_pos)
+    precondition(!moved.contains(NSPoint(x: -100, y: y_pos)) && visible.contains(moved))
+  }
+  let short = NSRect(x: 0, y: 0, width: 1000, height: 700)
+  let above = Drawer.frame(rows: 8, side: .right, visible: short, mouse: NSPoint(x: 900, y: 351))
+  precondition(short.contains(above) && above.maxY < 351)
+  for used in [board, dropped] { used.releaseGlobally() }
+}
+
+private func check_drawer_menu(_ drawer: Drawer, _ search: NSPanel, _ folder: String, _ clipboard: NSPasteboard) {
+  let paths = ["a.txt", "b.txt", "c.txt"].map { "\(folder)/\($0)" }, urls = paths.map(URL.init(fileURLWithPath:))
+  for path in paths { try! path.write(toFile: path, atomically: false, encoding: .utf8) }
+  // as a right click on a row, or below the last one
+  func menu(row: Int) -> [String: NSMenuItem] {
+    let spot = NSPoint(x: 60, y: CGFloat(row < 0 ? drawer.paths.count : row) * Drawer.row_height + 20)
+    let event = NSEvent.mouseEvent(
+      with: .rightMouseDown, location: drawer.table.convert(spot, to: nil), modifierFlags: [], timestamp: 0,
+      windowNumber: drawer.panel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+    let menu = drawer.table.menu(for: event)!
+    drawer.menuNeedsUpdate(menu)
+    precondition(!menu.allowsContextMenuPlugIns)  // no Ask Siri
+    return Dictionary(uniqueKeysWithValues: menu.items.map { ($0.title, $0) })
+  }
+  func pick(_ item: NSMenuItem?) { precondition(NSApp.sendAction(item!.action!, to: item!.target, from: item!)) }
+  let restore = "Restore Last Removed Files", add = "Add Clipboard Contents to Drawer"
+  let on_files: Set = ["Open With", "Quick Look", "Share…", "Copy", "Show in Finder"]
+
+  precondition(drawer.menu == nil)  // only the table knows which row was clicked
+  precondition(drawer.table.doubleAction != nil && drawer.table.target === drawer)
+  drawer.clipboard = clipboard
+  clipboard.clearContents()
+  drawer.drag_began()
+  drawer.add(paths)
+  drawer.remove(["/gone"])  // which can't be restored
+  precondition(Set(menu(row: 0).keys) == on_files && menu(row: -1).isEmpty)  // only what applies
+  clipboard.writeObjects([urls[1] as NSURL])
+  drawer.remove([paths[1]])
+  precondition(Set(menu(row: 0).keys) == on_files.union(["", restore, add]))  // "" separates them
+  drawer.toggle()
+  precondition(!drawer.panel.isVisible && drawer.paths == [paths[0], paths[2]])  // hidden, but kept
+  drawer.toggle()
+  precondition(drawer.panel.isVisible)
+  drawer.remove([paths[0], paths[2]])
+  precondition(!drawer.panel.isVisible)
+  drawer.toggle()
+  RunLoop.main.run(until: Date(timeIntervalSinceNow: 1.2))
+  precondition(drawer.panel.isVisible && drawer.panel.isKeyWindow)  // open though empty, and takes keys
+  let items = menu(row: -1)
+  precondition(Set(items.keys) == [restore, add])
+  pick(items[restore])
+  precondition(drawer.paths == [paths[0], paths[2]] && Set(menu(row: -1).keys) == [add])  // nothing left to restore
+  pick(items[add])
+  precondition(drawer.paths == [paths[0], paths[2], paths[1]])
+
+  // Space previews the highlighted item and closes the preview again, Esc closes that, then the drawer
+  func press(_ keys: String, _ code: Int) { drawer.panel.sendEvent(key_event(keys, code, [])) }
+  var previewed: String? {
+    drawer.preview.isVisible ? drawer.preview_view.previewItem?.previewItemURL?.lastPathComponent : nil
+  }
+  func wait_for(_ name: String) { wait_for_change { previewed == name } }
+  drawer.add([folder])  // which has only an icon to show
+  precondition(drawer.table.selectedRowIndexes == [3])
+  press(" ", kVK_Space)
+  wait_for((folder as NSString).lastPathComponent)
+  precondition(drawer.preview_view.frame.size == NSSize(width: 200, height: 200))
+  press("\u{F700}", kVK_UpArrow)
+  wait_for("b.txt")
+  precondition(drawer.table.selectedRowIndexes == [2] && drawer.preview_view.frame.height == 120)  // a single line
+  press("x", kVK_ANSI_X)  // does nothing
+  press(" ", kVK_Space)
+  precondition(previewed == nil && drawer.panel.isVisible)
+  press(" ", kVK_Space)
+  wait_for("b.txt")
+  press("\u{1B}", kVK_Escape)
+  precondition(previewed == nil && drawer.panel.isVisible)
+  press(" ", kVK_Space)
+  press("\u{1B}", kVK_Escape)  // before the preview shows
+  RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.5))
+  precondition(previewed == nil && drawer.panel.isVisible)
+  press(" ", kVK_Space)
+  wait_for("b.txt")
+  drawer.remove([paths[1]])
+  precondition(previewed == nil)
+  drawer.add([paths[1]])
+  // the search panel takes the keys, and the drawer doesn't get them when that closes
+  press(" ", kVK_Space)
+  wait_for("b.txt")
+  search.makeKeyAndOrderFront(nil)
+  precondition(previewed == nil && !drawer.panel.isKeyWindow)
+  search.orderOut(nil)
+  RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.3))
+  precondition(drawer.panel.isVisible && !drawer.panel.isKeyWindow)
+  drawer.table.selectRowIndexes([0], byExtendingSelection: false)
+  pick(menu(row: 1)["Quick Look"])  // of a row that isn't selected
+  wait_for("c.txt")
+  precondition(drawer.table.selectedRowIndexes == [1] && drawer.panel.isKeyWindow)
+  drawer.drag_began()
+  precondition(previewed == nil)
+  let page = String(repeating: "line\n", count: 100)
+  try! page.write(toFile: paths[0], atomically: false, encoding: .utf8)
+  let image = CGContext(
+    data: nil, width: 600, height: 600, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(),
+    bitmapInfo: 0)!.makeImage()
+  precondition(Drawer.preview_size(urls[0], image).height == 600)
+  drawer.table.selectRowIndexes([], byExtendingSelection: false)
+  press(" ", kVK_Space)
+  precondition(previewed == nil)
+  press("\u{1B}", kVK_Escape)
+  precondition(!drawer.panel.isVisible && drawer.paths.count == 4)
+  drawer.clear()
 }
 
 // A known index gives its dates, but for drives and those it lacks.

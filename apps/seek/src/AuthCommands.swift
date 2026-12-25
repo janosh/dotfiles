@@ -1,4 +1,5 @@
 import AppKit
+import UserNotifications
 
 enum AuthCommand: Equatable {
   case status(json: Bool), connect(SSHProfile, String), renew(SSHProfile), verify(SSHProfile)
@@ -6,6 +7,7 @@ enum AuthCommand: Equatable {
   case list, check, audit(String), import_file(String), site(Int, String, SiteAction)
 
   static let usage = """
+    \(find_usage)
     seek ssh status [--json]
     seek ssh <profile-or-alias>
     seek ssh renew <certificate-profile>
@@ -59,16 +61,24 @@ enum AuthCommand: Equatable {
   }
 
   var answer: Answer {
-    let subtitle = self == .status(json: false) ? "↩ check local sessions" : "↩ run in Seek"
+    let subtitle =
+      self == .status(json: false)
+      ? "↩ check local sessions" : shell_host == nil ? "↩ run in Seek" : "↩ open a shell in Rio"
     return Answer(
       title: title, subtitle: subtitle, copy: "", open: nil,
       symbol: "lock.shield", outranks_files: true, auth: self)
   }
 
+  // Where the panel opens a shell once connected, nil for a group of hosts.
+  var shell_host: String? {
+    guard case .connect(let profile, let name) = self, profile.aliases.contains(name) else { return nil }
+    return name
+  }
+
   var title: String {
     switch self {
     case .status: return "Check SSH access"
-    case .connect(_, let name): return "Ensure SSH access to \(name)"
+    case .connect(_, let name): return (shell_host == nil ? "Ensure SSH access to " : "Connect to ") + name
     case .renew(let profile): return "Replace the \(profile.name) certificate"
     case .verify(let profile): return "Verify \(profile.name) with 1Password"
     case .allow(let profile): return "Allow unattended \(profile.name) logins"
@@ -83,7 +93,8 @@ enum AuthCommand: Equatable {
 
   func run(profiles: [SSHProfile], offered: BraveField? = nil) async throws -> String {
     let vault = AuthVault.local
-    let ssh = SSHClient(vault: vault, ssh_directory: AuthProcess.home + "/.ssh", profiles: profiles)
+    let ssh = SSHClient(
+      vault: vault, ssh_directory: AuthProcess.home + "/.ssh", profiles: profiles, notify: notify_dropped)
     switch self {
     case .status(let json): return try ssh.status(json: json)
     case .connect(let profile, let alias):
@@ -112,6 +123,36 @@ enum AuthCommand: Equatable {
       return try await vault.website(slot: slot, host: host, action: action, offered: offered)
     }
   }
+}
+
+// A running Rio takes no command, so this starts another.
+func open_shell(on host: String) async throws {
+  guard let rio = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.raphaelamorim.rio") else {
+    throw AuthError("Rio is not installed")
+  }
+  let configuration = NSWorkspace.OpenConfiguration()
+  configuration.arguments = ["-e", "/usr/bin/ssh", host]
+  configuration.createsNewApplicationInstance = true
+  do { try await NSWorkspace.shared.openApplication(at: rio, configuration: configuration) } catch {
+    throw AuthError("Cannot open Rio: \(error.localizedDescription)")
+  }
+}
+
+// The worker is Seek's own executable, so macOS shows this as coming from Seek. Returns why it could not.
+func notify_dropped(_ profile: SSHProfile) -> String? {
+  let content = UNMutableNotificationContent()
+  content.title = "\(profile.name) refused Seek's login"
+  content.body = "Agents can no longer log in. Check the password, then run seek ssh allow \(profile.name)."
+  let done = DispatchSemaphore(value: 0)
+  var failure: String? = "macOS did not answer"
+  UNUserNotificationCenter.current().add(
+    UNNotificationRequest(identifier: "dropped-\(profile.name)", content: content, trigger: nil)
+  ) { error in
+    failure = error?.localizedDescription
+    done.signal()
+  }
+  _ = done.wait(timeout: .now() + 5)
+  return failure
 }
 
 func auth_message(_ error: Error) -> String {
@@ -150,6 +191,10 @@ extension Controller {
       if case .status = command, let config_error { throw AuthError(config_error) }
       let message = try await command.run(profiles: config.ssh, offered: offered)
       if case .site = command { return nil }
+      if let host = command.shell_host {
+        try await open_shell(on: host)
+        return nil
+      }
       return message
     }
   }

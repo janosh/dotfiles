@@ -408,6 +408,11 @@ def test_top_k_matches_full_ranking(seek: tuple[str, str], big_index: str, text:
             (f"--query a --limit {limit}", 2, "--limit must be")
             for limit in ("0", "-1", "abc")
         ],
+        *[
+            (f"find {bad}", 2, "usage: seek find")
+            for bad in ("", "?", "--limit 0 a", "--jsn a")
+        ],
+        ("find a", 1, "the app is not running"),
         ("--query", 2, "usage: --query"),
         ("--query a --index /missing", 1, "cannot read index /missing"),
         ("--query a --usage /missing", 1, "cannot read usage /missing"),
@@ -461,7 +466,10 @@ def test_ui_check_help_and_tab(seek: tuple[str, str]) -> None:
     expected += "reindex queued: true\n"
     # the Rescan button rests during a scan and asks for one when clicked
     expected += "Scanning… false\n2 paths true\nrescan queued: true\n"
-    assert (result.returncode, result.stdout, result.stderr) == (0, expected, "")
+    # macOS logs this when a process reads file URLs back that it put on a pasteboard itself
+    noise = "sandbox_extension_consume failed: 1 (Operation not permitted)\n"
+    stderr = result.stderr.replace(noise, "")
+    assert (result.returncode, result.stdout, stderr) == (0, expected, "")
 
 
 @pytest.fixture(scope="module")
@@ -926,6 +934,10 @@ def test_content_snippets(
         "c.bin": "",
         "d.txt": "",
     }
+    result = run(seek, "find", "--json", "?example", env=env, check=True)
+    found = {os.path.basename(item["path"]): item for item in json.loads(result.stdout)}
+    assert {name: item.get("line", "") for name, item in found.items()} == snippets
+    assert found["b.md"]["size"] == len(long_line) + 1
 
 
 @pytest.mark.parametrize(

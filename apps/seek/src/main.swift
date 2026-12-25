@@ -3,7 +3,7 @@
 // Cmd+Space (Cmd+, changes it) toggles a search panel; Cmd+/ in it lists every filter and key. Opened
 // paths rank higher and an empty query lists recent ones. Paths come from index.sh (fd), patched or
 // re-run when FSEvents report created, removed or renamed paths.
-// CLI for testing: Seek --calc <text> | --watch [--roots] [--scanning] [--event <kind>] [--index <file>] [--exclude <pattern>]... [--drive <path>]... path ... |
+// CLI: seek find, ssh and otp (see --help). For testing: Seek --calc <text> | --watch [--roots] [--scanning] [--event <kind>] [--index <file>] [--exclude <pattern>]... [--drive <path>]... path ... |
 //   --contact <text> --contacts <file.json> | --query <text> [--index <paths.txt>] [--limit <n>]
 //   [--queries [--fresh]] [--highlight] [--snippets] [--usage <usage.json>] [--changed <path>]... [--rescan <path>]... |
 //   --build-index <paths.txt> <index>
@@ -16,6 +16,7 @@ if ProcessInfo.processInfo.environment["SEEK_SSH_ASKPASS"] == "1" {
 if args == [args[0], "--init-config"] {
   do { try SeekConfig.initialize(); exit(0) } catch { fail(auth_message(error)) }
 }
+if args.count > 1, args[1] == "find" { run_find_cli(Array(args.dropFirst(2))) }
 if args.count > 1, ["ssh", "otp", "--help"].contains(args[1]) { run_auth_cli(Array(args.dropFirst())) }
 if let text = flag_value(args, "--calc") { run_calc_cli(text) }
 if args.contains("--watch") { run_watch_cli(args) }

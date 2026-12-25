@@ -722,6 +722,11 @@ let build_stamp: Int = {
   return lstat(path, &info) == 0 ? info : nil
 }
 
+extension PathIndex {
+  // As the CLI prints it: folders end in "/".
+  func line(_ idx: Int) -> String { path(idx) + (is_dir(idx) ? "/" : "") }
+}
+
 enum DiskItem { case file, folder }
 
 // What is at exactly `path`. lstat alone would also find Notes.txt as notes.txt, so a rename that

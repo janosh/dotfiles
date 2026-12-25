@@ -182,6 +182,7 @@ struct SSHClient {
   let vault: AuthVault
   let ssh_directory: String
   let profiles: [SSHProfile]
+  let notify: (SSHProfile) -> String?  // that a stored login is gone. Returns why it could not.
 
   func verify(_ profile: SSHProfile) throws -> String {
     let data = try LoginReference(profile.login).read(in: profile.account, verify: true)
@@ -227,7 +228,8 @@ struct SSHClient {
       try vault.forget_login(profile)
       let refusal = AuthError(
         "\(error). Deleted the stored \(profile.name) login to avoid a lockout. "
-          + "Check it in 1Password, then run seek ssh allow \(profile.name).")
+          + "Check it in 1Password, then run seek ssh allow \(profile.name)."
+          + (notify(profile).map { " No notification: \($0)" } ?? ""))
       try record("\(refusal)")
       throw refusal
     } catch {

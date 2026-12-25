@@ -65,10 +65,12 @@ func recorded_hotkey(_ event: NSEvent) -> Hotkey? {
 final class SettingsWindow: NSObject, NSWindowDelegate {
   unowned let controller: Controller
   let window = NSWindow(
-    contentRect: NSRect(x: 0, y: 0, width: 590, height: 544), styleMask: [.titled, .closable], backing: .buffered,
+    contentRect: NSRect(x: 0, y: 0, width: 590, height: 580), styleMask: [.titled, .closable], backing: .buffered,
     defer: true)
   lazy var shortcut = NSButton(title: "", target: self, action: #selector(record_shortcut))
   lazy var editor = NSButton(title: "", target: self, action: #selector(choose_editor))
+  let drawer = NSPopUpButton()
+  lazy var drawer_shortcut = NSButton(title: "", target: self, action: #selector(record_shortcut))
   lazy var add_button = NSButton(title: "Add Folders…", target: self, action: #selector(choose_folders))
   lazy var rescan_button = NSButton(title: "Rescan Now", target: self, action: #selector(rescan))
   lazy var targets = SSHSettings(controller)
@@ -80,6 +82,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
   let excludes_scroll = NSTextView.scrollableTextView()
   let message = NSTextField(wrappingLabelWithString: "")
   var monitor: Any?  // the key monitor while recording a shortcut
+  private var recording = Hotkey.Action.toggle  // which shortcut that is
   var excludes: NSTextView { excludes_scroll.documentView as! NSTextView }
 
   init(controller: Controller) {
@@ -88,8 +91,12 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     window.title = "Seek Settings"
     window.isReleasedWhenClosed = false
     window.delegate = self
-    shortcut.toolTip = "Click, then press the new shortcut (Esc cancels)"
+    for button in [shortcut, drawer_shortcut] { button.toolTip = "Click, then press the new shortcut (Esc cancels)" }
     rescan_button.toolTip = "Seek follows file changes as they happen and rescans everything every 6 hours."
+    drawer.addItems(withTitles: DrawerSide.allCases.map(\.rawValue.capitalized))
+    drawer.toolTip = "Appears at this screen edge when you drag files and keeps them until you drag them out again"
+    drawer.target = self
+    drawer.action = #selector(choose_drawer)
     excludes_scroll.borderType = .bezelBorder
     excludes.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
     excludes.isRichText = false
@@ -100,7 +107,9 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     message.textColor = .systemRed
     let label = { (text: String) in NSTextField(labelWithString: text) }
     let grid = NSGridView(views: [
-      [label("Shortcut:"), shortcut], [label("Open with ⌘E:"), editor], [label("Don't index:"), excludes_scroll],
+      [label("Shortcut:"), shortcut], [label("Open with ⌘E:"), editor],
+      [label("File drawer:"), NSStackView(views: [drawer, drawer_shortcut])],
+      [label("Don't index:"), excludes_scroll],
       [NSGridCell.emptyContentView, add_button],
       [NSGridCell.emptyContentView, note],
       [label("File index:"), rescan_button],
@@ -109,7 +118,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     ])
     grid.column(at: 0).xPlacement = .trailing
     grid.rowAlignment = .firstBaseline
-    grid.row(at: 2).yPlacement = .top
+    grid.row(at: 3).yPlacement = .top
     grid.rowSpacing = 10
     grid.translatesAutoresizingMaskIntoConstraints = false
     guard let content = window.contentView else { return }
@@ -188,7 +197,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
 
   func refresh() {
     let config = controller.config
-    if monitor == nil { shortcut.title = config.hotkey.label }
+    if monitor == nil { show_shortcuts() }
     message.stringValue = controller.config_error ?? controller.hotkey_error ?? ""
     if lines == original_excludes || lines == config.index_excludes {
       original_excludes = config.index_excludes
@@ -200,7 +209,16 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
       NSWorkspace.shared.urlForApplication(withBundleIdentifier: config.editor)?.deletingPathExtension()
       .lastPathComponent
       ?? "\(config.editor) (not installed)"
+    drawer.selectItem(at: DrawerSide.allCases.firstIndex(of: config.drawer ?? .right)!)
     targets.refresh()
+  }
+
+  @objc func choose_drawer() {
+    let side = DrawerSide.allCases[drawer.indexOfSelectedItem]
+    do { try controller.save_config { $0.drawer = side } } catch {
+      refresh()
+      message.stringValue = auth_message(error)
+    }
   }
 
   func show_index() {
@@ -218,9 +236,11 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
   @objc func rescan() { if !apply_excludes() { controller.indexer.reindex() } }
 
   // Unregisters the hotkey while recording, so pressing the current one records it instead of firing.
-  @objc func record_shortcut() {
-    controller.unregister_hotkey()
-    shortcut.title = "Type a shortcut…"
+  @objc func record_shortcut(_ button: NSButton) {
+    if monitor != nil { stop_recording() }
+    recording = button === shortcut ? .toggle : .drawer
+    controller.unregister_hotkey(recording)
+    button.title = "Type a shortcut…"
     message.stringValue = ""
     monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown]) { [unowned self] event in
       if event.type == .leftMouseDown {
@@ -238,8 +258,10 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
       message.stringValue = "A shortcut needs ⌘, ⌃ or ⌥."
       return
     }
-    if controller.register_hotkey(hotkey) {
-      do { try controller.save_config { $0.hotkey = hotkey } } catch { message.stringValue = auth_message(error) }
+    if controller.register_hotkey(hotkey, for: recording) {
+      do {
+        try controller.save_config { if recording == .toggle { $0.hotkey = hotkey } else { $0.drawer_hotkey = hotkey } }
+      } catch { message.stringValue = auth_message(error) }
     } else {
       message.stringValue = controller.hotkey_error ?? ""
     }
@@ -249,8 +271,18 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
   func stop_recording() {
     if let monitor { NSEvent.removeMonitor(monitor) }
     monitor = nil
-    if !controller.register_hotkey(controller.config.hotkey) { message.stringValue = controller.hotkey_error ?? "" }
+    let config = controller.config
+    if !controller.register_hotkey(recording == .toggle ? config.hotkey : config.active_drawer_hotkey, for: recording) {
+      message.stringValue = controller.hotkey_error ?? ""
+    }
+    show_shortcuts()
+  }
+
+  private func show_shortcuts() {
+    let drawer_hotkey = controller.config.active_drawer_hotkey
     shortcut.title = controller.config.hotkey.label
+    drawer_shortcut.title = drawer_hotkey?.label ?? ""
+    drawer_shortcut.isHidden = drawer_hotkey == nil
   }
 
   @objc func choose_editor() {

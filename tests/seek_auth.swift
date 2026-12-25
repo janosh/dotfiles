@@ -162,6 +162,7 @@ struct SeekAuthTests {
       ("Research", "COMPUTE"), ("Research", "   "), ("Research", "bad\\nissuer"),
       ("Research", String(repeating: "a", count: 257)),
       ("[]", #"[" padded"]"#), ("[]", #"["bad\u0000path"]"#),
+      ("[]", #"[],"drawer_hotkey":{"code":2,"modifiers":512,"label":"⇧D"}"#),  // would take ⇧D from typing
       ("dev", "cpu"), ("dev", "remote"), ("dev", "verify"),
       ("dev", "-option"), ("gateway", "gatewy"), (#""gate""#, #""gate;exit""#),
       ("2222", "0"), ("key_one", "../bad"),
@@ -254,7 +255,11 @@ struct SeekAuthTests {
     try check(vault.login(profile, key: key) == password)
     reject(try vault.login(target("other"), key: key))
     reject(try vault.login(profile, key: AuthVault.generate_key()))
-    let client = SSHClient(vault: vault, ssh_directory: directory, profiles: [profile])
+    var notified: [String] = []
+    let client = SSHClient(vault: vault, ssh_directory: directory, profiles: [profile]) {
+      notified.append($0.name)
+      return "not allowed"
+    }
     try check(client.unattended(profile) { "remote: connected" } == "remote: connected")
     // Only a refusal deletes the stored login, a network failure keeps it.
     for kept in [true, false] {
@@ -263,9 +268,9 @@ struct SeekAuthTests {
         try check(false)
       } catch let error as AuthError {
         try check(kept ? error.description == "refused" : error.description.hasPrefix("refused. Deleted"))
-        try check(error.description.contains("seek ssh allow remote") == !kept)
+        try check(error.description.contains("seek ssh allow remote. No notification: not allowed") == !kept)
       }
-      try check(vault.has_login(profile) == kept)
+      try check(vault.has_login(profile) == kept && notified == (kept ? [] : ["remote"]))
     }
     try vault.forget_login(profile)  // already gone
     let log = String(decoding: try private_file(directory + "/unattended.log"), as: UTF8.self).split(separator: "\n")

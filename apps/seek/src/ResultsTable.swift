@@ -7,12 +7,15 @@ import UniformTypeIdentifiers
 final class ResultTable: NSTableView {
   override func draggingSession(
     _ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext
-  ) -> NSDragOperation { context == .outsideApplication ? .copy : [] }
+  ) -> NSDragOperation { context == .outsideApplication ? .copy : .link }  // the drawer takes links, text fields don't
 
   // NSTableView doesn't implement this optional method, so there is no super to call.
   override func draggingSession(_ session: NSDraggingSession, movedTo screen_point: NSPoint) {
-    guard let window, window.isVisible, !NSMouseInRect(screen_point, window.frame, false) else { return }
-    (window.delegate as? Controller)?.hide()
+    guard let window, window.isVisible, !NSMouseInRect(screen_point, window.frame, false),
+      let controller = window.delegate as? Controller
+    else { return }
+    controller.hide()
+    controller.drawer.drag_began()
   }
 }
 
@@ -33,6 +36,7 @@ extension Controller {
 
   var selected_path: String? { table.selectedRowIndexes.isEmpty ? nil : results_path(cursor_row) }
   var selected_paths: [String] { table.selectedRowIndexes.compactMap(results_path) }
+  var selected_urls: [URL] { selected_paths.map { URL(fileURLWithPath: $0) } }
   func results_path(_ row: Int) -> String? {
     guard let index = results_index, let pos = result_pos(row) else { return nil }
     return index.path(Int(results[pos].idx))
@@ -63,6 +67,7 @@ extension Controller {
       ?? {
         let cell = ResultCell()
         cell.identifier = identifier
+        cell.remove.toolTip = "Remove from recents (⌥⌫)"
         cell.remove.target = self
         cell.remove.action = #selector(remove_clicked)
         return cell
